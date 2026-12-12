@@ -294,6 +294,7 @@ internal fun SportsPage(core: AppCore, p: PlaylistEntity, player: VideoPlayer) {
                 Empty("Choisis un sport", "Puis, si tu veux, une compétition et une équipe. Le choix est partagé avec la TV et le PC.")
             }
             shown == null -> item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+            all.isEmpty() && core.sports.refused -> item { Empty(FixtureClient.REFUSED_TITLE, FixtureClient.REFUSED_TEXT) }
             shown.isEmpty() -> item { Empty("Aucun match", "Pas de match en cours ni à venir sur $days jours avec ces filtres.") }
             else -> shown.groupBy { if (it.fixture.live) "🔴  En direct" else dayLabel(it.fixture.start) }.forEach { (day, gs) ->
                 item(key = "h$day") {

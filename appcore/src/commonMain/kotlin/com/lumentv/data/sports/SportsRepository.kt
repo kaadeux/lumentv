@@ -104,6 +104,9 @@ class SportsRepository(
         ChannelMaps(named.await(), byKey.await()).also { maps = Triple(pid, version, it) }
     }
 
+    /** The calendar's source did not answer: an empty list is no "Aucun match". */
+    val refused get() = fixtures.refused
+
     /** Official calendar, like the PC: every live and upcoming game of the chosen competitions, with its channels. */
     suspend fun games(pid: Long, prefs: SportPrefs): List<Game> = withContext(IoDispatcher) {
         val leagues = SportsFunnel.effectiveLeagues(prefs.sports, prefs.leagues)

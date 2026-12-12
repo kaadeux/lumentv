@@ -136,6 +136,7 @@ private fun OfficialSports(vm: MainViewModel, pid: Long, prefs: SportPrefs) {
         when {
             sports.isEmpty() -> item { EmptyState("Choisissez un sport", "Puis, si vous voulez, une compétition et un club. Le choix est partagé avec le PC.") }
             games == null -> item { Loading("Recherche des matchs…") }
+            all.isEmpty() && vm.graph.sports.refused -> item { EmptyState(com.lumentv.data.sports.FixtureClient.REFUSED_TITLE, com.lumentv.data.sports.FixtureClient.REFUSED_TEXT) }
             shown.isEmpty() -> item { EmptyState("Aucun match", "Pas de match en cours ni à venir sur $days jours avec ces filtres.") }
             else -> shown.groupBy { if (it.fixture.live) "🔴 En direct" else dayLabel(it.fixture.start) }.forEach { (day, gs) ->
                 item(key = "h$day") { DayHeader(day) }

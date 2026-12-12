@@ -151,6 +151,7 @@ fun SportsScreen(state: AppState) {
         when {
             sports.isEmpty() -> item { Empty("Choisissez un sport", "Puis, si vous voulez, une compétition et un club. Le choix est partagé avec la TV.") }
             games == null -> item { Text("Recherche des matchs…", color = Pal.dim, modifier = Modifier.padding(16.dp)) }
+            games.isNullOrEmpty() && state.fixtures.refused -> item { Empty(com.lumentv.data.sports.FixtureClient.REFUSED_TITLE, com.lumentv.data.sports.FixtureClient.REFUSED_TEXT) }
             shown.isEmpty() -> item { Empty("Aucun match", "Pas de match en cours ni à venir sur $days jours avec ces filtres.") }
             else -> {
                 shown.groupBy { g -> if (g.f.live) "En direct" else dayLabel(g.f.start) }.forEach { (label, list) ->

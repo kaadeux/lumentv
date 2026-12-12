@@ -87,4 +87,13 @@ class FixturesTest {
         org.junit.Assert.assertEquals("Fin 1er temps", c.liveFr("End of 1st Quarter"))
         org.junit.Assert.assertEquals("67'", c.liveFr("67'"))
     }
+
+    /** A source out of reach (ESPN refuses VPN servers) is not "no game". */
+    @Test fun refusedCalendar() = runBlocking {
+        val dead = FixtureClient(object : com.lumentv.core.Http {
+            override fun execute(request: com.lumentv.core.HttpRequest): com.lumentv.core.HttpResponse = throw java.io.IOException("refused")
+        })
+        assertTrue(dead.fixtures(listOf(ligue1), 1).isEmpty())
+        assertTrue(dead.refused)
+    }
 }

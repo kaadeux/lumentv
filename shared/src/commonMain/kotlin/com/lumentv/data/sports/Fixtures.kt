@@ -148,6 +148,7 @@ class FixtureClient(
 
     suspend fun fixtures(leagues: Collection<League>, days: Int): List<Fixture> = withContext(IoDispatcher) {
         val now = nowMillis()
+        refused = false
         // ESPN days are US days: start one day back so tonight's European games are not missed.
         val dates = (-1..days.coerceIn(1, SportsFunnel.MAX_DAYS)).map { now + it * 86_400_000L }
         // "20261105", the UTC day.
@@ -283,10 +284,18 @@ class FixtureClient(
             }
         }
         // A failure (TheSportsDB's free key refuses bursts) keeps the last answer rather than emptying the list.
-        val list = (1..2).firstNotNullOfOrNull { runCatching { load() }.getOrNull() } ?: return synchronized(lock) { cache[key]?.second }.orEmpty()
+        val list = (1..2).firstNotNullOfOrNull { runCatching { load() }.getOrNull() }
+            ?: return synchronized(lock) { cache[key]?.second } ?: emptyList<Fixture>().also { refused = true }
         synchronized(lock) { cache[key] = nowMillis() to list }
         return list
     }
+
+    /**
+     * The last calendar lacks answers: an empty one is then no "Aucun match". ESPN refuses many VPN servers (403), which
+     * left the panel saying there was no game for a week.
+     */
+    @kotlin.concurrent.Volatile var refused = false
+        private set
 
     private val teamsCache = HashMap<String, Pair<Long, List<TeamEntry>>>()
 
@@ -422,6 +431,10 @@ class FixtureClient(
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
 
     companion object {
+        /** What the panel says when the calendar is empty because its source did not answer ([refused]). */
+        const val REFUSED_TITLE = "Calendrier des matchs injoignable"
+        const val REFUSED_TEXT = "Le site du calendrier ne répond pas ou refuse la connexion, ce qui arrive avec un VPN. Essayez un autre serveur VPN, ou sans VPN."
+
         /** How often a list with a live game is asked again (score, minute, half-time). */
         const val LIVE_REFRESH_MS = 30_000L
 
