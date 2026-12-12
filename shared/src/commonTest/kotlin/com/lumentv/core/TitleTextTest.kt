@@ -120,5 +120,7 @@ class HistoryNamesTest {
         assertEquals(listOf("Français · Saga", "Français · Saga (2)", "Anglais"), Featured.versionLabels(listOf(
             "FR - Scream 3 (2000)" to "|FR| SAGA", "FR - Scream 3  (2000)" to "|FR| SAGA", "EN - Scream 3 (2000)" to "|EN| HORROR")))
         assertEquals("4K · Français", Featured.versionLabel("4K - Elle (2026) (CA)", "|FR| 4K/UHD SERIES"))
+        assertEquals("Français", Featured.versionLabel("Mufasa: The Lion King (2024)", "|FR| SAGA"))
+        assertEquals("Suédois", Featured.versionLabel("[SE] Bad Blood", "|SE| SWEDISH SERIES"))
     }
 }

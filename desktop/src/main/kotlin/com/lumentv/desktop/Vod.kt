@@ -111,12 +111,17 @@ class Vod(private val state: AppState) {
             .ifEmpty { listOf(m) }
     }
 
-    /** The other copies of a series (FR, EN, 4K, Netflix's…), the given one included: the French ones first. */
+    /**
+     * The other copies of a series (FR, EN, 4K, Netflix's…), the given one included, the French ones first: of the same
+     * title, or of the same TMDB id ("NF - Russian Doll" is "FR - Poupée russe").
+     */
     fun versions(c: Catalog, s: Se): List<Se> {
         val base = Featured.baseTitle(s.name)
-        if (base.length < 2) return listOf(s)
+        val id = s.tmdb?.takeIf { it.isNotBlank() && it != "0" }
+        if (base.length < 2 && id == null) return listOf(s)
         val year = Featured.year(s.year)
-        return c.series.filter { o -> Featured.baseTitle(o.name) == base && (o == s || !Featured.foreign(o.name, o.category)) &&
+        return c.series.filter { o -> if (id != null && o.tmdb == id) return@filter o == s || !Featured.foreign(o.name, o.category)
+            base.length >= 2 && Featured.baseTitle(o.name) == base && (o == s || !Featured.foreign(o.name, o.category)) &&
                 // Not One Piece 2023 among the copies of One Piece 1999.
                 Featured.year(o.year).let { y -> y == null || year == null || kotlin.math.abs(y - year) <= 1 } }
             .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.name, it.category) }, { com.lumentv.core.SmartSearch.qualityRank(it.name) }))

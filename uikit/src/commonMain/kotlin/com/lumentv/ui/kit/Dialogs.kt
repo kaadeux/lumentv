@@ -49,7 +49,8 @@ fun KitDialog(
                     modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()))
             }
         }
-        content()
+        // What is left once the title and the buttons have their place: a long menu squeezed "Fermer" to a line.
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f, fill = false)) { content() }
         buttons()
     }
 }

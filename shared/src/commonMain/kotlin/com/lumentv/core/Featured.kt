@@ -26,7 +26,7 @@ object Featured {
     fun otherLanguage(name: String, category: String = ""): Boolean = when (val tag = langTag(name)) {
         "FR", "EN" -> false
         in foreignTags -> true
-        else -> copyTag(name) != "QFR" && categoryTag(category).let { it != null && (it in foreignTags || it in foreignCategories) }
+        else -> categoryTag(category).let { it != null && (it in foreignTags || it in foreignCategories) } && copyTag(name) != "QFR"
     }
 
     /**
@@ -34,10 +34,14 @@ object Featured {
      * "|FR| 4K/UHD SERIES"). Some lists only write the language there.
      */
     fun french(name: String, category: String = ""): Boolean =
-        langTag(name).let { it == "FR" || (it != "EN" && it !in foreignTags && copyTag(name) !in otherCopies && categoryTag(category) == "FR") }
+        langTag(name).let { it == "FR" || (it != "EN" && it !in foreignTags && categoryTag(category) == "FR" && copyTag(name) !in otherCopies) }
 
     /** The language or country a category starts with: "|FR| DRAME", "IN| TAMIL MOVIES" → "FR", "IN"; null without. */
-    fun categoryTag(category: String): String? = categoryTag.find(category)?.groupValues?.get(1)
+    fun categoryTag(category: String): String? {
+        // Asked for each of 250 000 titles: no regex for the lists that write no code.
+        if ('|' !in category) return null
+        return categoryTag.find(category)?.groupValues?.get(1)
+    }
 
     private val categoryTag = Regex("^\\s*\\|?\\s*([A-Z]{2,4})\\s*\\|")
     /** Category codes that are no title tag: former Yugoslavia, Scandinavia, Somalia, Israel, Malta, Mauritius. */
@@ -189,7 +193,8 @@ object Featured {
 
     /** The same with what only the category says: "FR - Jumanji (1995)" in "|FR| FILMS UHD" → "4K · Français". */
     fun versionLabel(name: String, category: String): String {
-        val label = versionLabel(name)
+        // "[SE] Bad Blood" in "|SE| SWEDISH SERIES": the category's language when the title names none.
+        val label = versionLabel(name).let { l -> if (l != "Version") l else categoryTag(category)?.let { tagNames[it] } ?: l }
         val more = listOfNotNull("4K".takeIf { "4K" !in label && uhdCategory.containsMatchIn(category) },
             label.takeIf { it != "Version" }, "Français".takeIf { "Français" !in label && french(name, category) })
         return more.joinToString(" · ").ifEmpty { label }
@@ -205,7 +210,7 @@ object Featured {
         val twice = alike(first)
         val second = first.mapIndexed { i, l ->
             val hint = plainLetters(copies[i].second).replaceFirst(categoryTag, "").replaceFirst(categoryCode, "").trim().lowercase().replaceFirstChar { it.uppercase() }
-            if (l in twice && hint.isNotEmpty()) "$l · $hint" else l
+            if (l !in twice || hint.isEmpty()) l else if (l == "Version") hint else "$l · $hint"
         }
         val still = alike(second)
         val seen = HashMap<String, Int>()

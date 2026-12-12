@@ -16,10 +16,11 @@ object SmartSearch {
     class Entry<T>(val item: T, val norm: String, val otherLanguage: Boolean, val english: Boolean) {
         // "FR - One Piece (2023) (US)" is French: "(US)" after the title is where the series comes from. Taken for
         // English, it tied with Netflix's English copy "NF - ONE PIECE (2023) (US)", which came first.
-        constructor(item: T, title: String, category: String = "") : this(item, Featured.baseTitle(title).ifBlank { normalize(title) },
-            !Featured.french(title, category) && otherLang.containsMatchIn(title),
+        constructor(item: T, title: String, category: String = "") : this(item, title, Featured.french(title, category))
+        private constructor(item: T, title: String, french: Boolean) : this(item, Featured.baseTitle(title).ifBlank { normalize(title) },
+            !french && otherLang.containsMatchIn(title),
             // "EN - One Piece" too: tied with "FR - One Piece (1999) (JP)", the English copy came first and hid the French one.
-            !Featured.french(title, category) && (Featured.englishTag(title) ||
+            !french && (Featured.englishTag(title) ||
                 otherLang.containsMatchIn(title) && !otherLang.containsMatchIn(title.replace(englishMark, ""))))
         val compact: String = norm.replace(" ", "")
         val words: List<String> = norm.split(' ').filter { it.isNotEmpty() }

@@ -154,7 +154,7 @@ private fun OfficialSports(vm: MainViewModel, pid: Long, prefs: SportPrefs) {
         }
     }
     open?.let { g ->
-        OptionsDialog(g.fixture.label, g.channels.map { row -> MenuOption(row.ch.name) { PlayerLauncher.live(context, row.ch.id, Groups.ALL) } },
+        OptionsDialog(g.fixture.label, g.channels.zip(com.lumentv.data.sports.FrenchTvGuide.labels(g.channels.map { it.ch.name to it.ch.groupName })).map { (row, label) -> MenuOption(label) { PlayerLauncher.live(context, row.ch.id, Groups.ALL) } },
             onDismiss = { open = null }, subtitle = g.fixture.league.label + " · choisissez une chaîne")
     }
     when (picker) {

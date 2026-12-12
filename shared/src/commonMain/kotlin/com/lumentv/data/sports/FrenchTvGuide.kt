@@ -162,6 +162,15 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
             "de", "ger", "germany", "deutsch", "pt", "portugal", "br", "brasil", "nl", "tr", "turk", "turkey", "pl", "ru", "en", "eng", "english",
             "latino", "latam", "mx", "mena", "stan", "au", "aus", "australia", "nz", "optus", "kayo", "ca", "canada", "afrika", "africa", "india", "pk", "gr", "ro", "al", "ex yu", "exyu", "kurd", "persian", "iran")
 
+        /** The channels of a game as a menu names them: two of the same name say their group ("FR| LIGUE 1+ 1 HD · World live sports"). */
+        fun labels(channels: List<Pair<String, String>>): List<String> {
+            val twice = channels.groupingBy { it.first }.eachCount()
+            return channels.map { (name, group) ->
+                if (twice[name] == 1 || group.isBlank()) name
+                else name + " · " + com.lumentv.core.plainLetters(group).replace(countryPrefix, "").trim().lowercase().replaceFirstChar { it.uppercase() }
+            }
+        }
+
         /** A list's section title, not a channel: "##### LIGUE1+ ⱽᴵᴾ ᴴᴰ ######", "#### PRIME ####". */
         fun separator(name: String): Boolean = name.trimStart().startsWith("##") || "####" in name
 

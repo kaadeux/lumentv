@@ -83,7 +83,7 @@ class LibraryIndex(private val db: AppDatabase) {
 
     private companion object {
         /** Raised when the titles are prepared differently: the stored ones are prepared again (4: "FR-4K - …" is French). */
-        const val PREPARED = 6L // 6: the language of a category ("|FR| DRAME") too
+        const val PREPARED = 7L // 7: the language of a category ("|FR| DRAME") too
     }
 
     private fun TitleEntity.entry() =

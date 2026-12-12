@@ -230,7 +230,7 @@ private fun GameCard(state: AppState, g: Game, now: Long) {
             val open = f.channelsOpen(now)
             listOfNotNull(tvNote, f.opensNote.takeUnless { open }).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("  ·  "), color = Pal.dim, fontSize = 13.sp) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                g.channels.take(16).forEach { ch -> Pill(ch.name, { if (f.channelsOpen()) state.playChannel(ch) }, Icons.Filled.PlayArrow, primary = f.live, enabled = open) }
+                g.channels.take(16).let { l -> l.zip(com.lumentv.data.sports.FrenchTvGuide.labels(l.map { it.name to it.group })) }.forEach { (ch, label) -> Pill(label, { if (f.channelsOpen()) state.playChannel(ch) }, Icons.Filled.PlayArrow, primary = f.live, enabled = open) }
             }
         }
     }

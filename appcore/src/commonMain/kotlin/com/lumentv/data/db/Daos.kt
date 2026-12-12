@@ -189,6 +189,20 @@ interface VodDao {
     @Query("""SELECT s.*, NULL AS favorite FROM series s WHERE s.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(s.nameNorm) LIMIT :limit""")
     suspend fun searchSeries(q: String, limit: Int): List<SeriesRow>
 
+    /** Titles of one playlist containing [q], for the copies of a title: the search's 80, all playlists together, missed some of "Elle". */
+    @Query("""SELECT s.*, p.favorite AS favorite FROM series s LEFT JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
+        WHERE s.playlistId = :pid AND s.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(s.nameNorm) LIMIT :limit""")
+    suspend fun seriesNamed(pid: Long, q: String, limit: Int): List<SeriesRow>
+
+    @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
+        WHERE m.playlistId = :pid AND m.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(m.nameNorm) LIMIT :limit""")
+    suspend fun moviesNamed(pid: Long, q: String, limit: Int): List<MovieRow>
+
+    /** The copies of a series under any title: "NF - Russian Doll" and "FR - Poupée russe" have one TMDB id. */
+    @Query("""SELECT s.*, p.favorite AS favorite FROM series s LEFT JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
+        WHERE s.playlistId = :pid AND s.tmdb = :tmdb LIMIT :limit""")
+    suspend fun seriesByTmdb(pid: Long, tmdb: String, limit: Int): List<SeriesRow>
+
     @Query("SELECT * FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid ORDER BY season, episode, id")
     suspend fun episodes(pid: Long, seriesUid: String): List<EpisodeEntity>
 

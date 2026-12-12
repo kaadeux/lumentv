@@ -114,7 +114,7 @@ class LibraryRepository(private val db: AppDatabase) {
     suspend fun versions(m: com.lumentv.data.db.MovieEntity): List<MovieRow> = withContext(IoDispatcher) {
         val base = com.lumentv.core.Featured.baseTitle(m.name)
         if (base.length < 2) return@withContext emptyList()
-        db.vod().searchMovies(base, 80).filter { it.m.playlistId == m.playlistId && com.lumentv.core.Featured.baseTitle(it.m.name) == base &&
+        db.vod().moviesNamed(m.playlistId, base, 800).filter { it.m.playlistId == m.playlistId && com.lumentv.core.Featured.baseTitle(it.m.name) == base &&
                 (it.m.id == m.id || !com.lumentv.core.Featured.foreign(it.m.name, it.m.category)) }
             // The French copies first, then the subtitled and the others; the playlist's order in each.
             .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.m.name, it.m.category) }, { it.m.number }))
@@ -127,16 +127,19 @@ class LibraryRepository(private val db: AppDatabase) {
     suspend fun frenchSeries(pid: Long, uid: String): String = seriesByUid(pid, uid)?.let { seriesVersions(it.s).firstOrNull()?.s?.uid } ?: uid
 
     /**
-     * The other copies of a series (French, English, 4K, Netflix's…), the given one included, the French ones first.
+     * The other copies of a series (French, English, 4K, Netflix's…), the given one included, the French ones first:
+     * of the same title, or of the same TMDB id ("NF - Russian Doll" is "FR - Poupée russe").
      * Not those of another year: One Piece 2023 is not a copy of One Piece 1999.
      */
     suspend fun seriesVersions(s: com.lumentv.data.db.SeriesEntity): List<SeriesRow> = withContext(IoDispatcher) {
         val base = com.lumentv.core.Featured.baseTitle(s.name)
-        if (base.length < 2) return@withContext emptyList()
+        val sameId = s.tmdb?.takeIf { it.isNotBlank() && it != "0" }?.let { db.vod().seriesByTmdb(s.playlistId, it, 60) }.orEmpty()
+            .filter { o -> o.s.id == s.id || !com.lumentv.core.Featured.foreign(o.s.name, o.s.category) }
+        if (base.length < 2) return@withContext sameId
         val year = com.lumentv.core.Featured.yearOf(s.year, s.name)
-        db.vod().searchSeries(base, 80).filter { o -> o.s.playlistId == s.playlistId && com.lumentv.core.Featured.baseTitle(o.s.name) == base &&
+        (sameId + db.vod().seriesNamed(s.playlistId, base, 800).filter { o -> o.s.playlistId == s.playlistId && com.lumentv.core.Featured.baseTitle(o.s.name) == base &&
                 (o.s.id == s.id || !com.lumentv.core.Featured.foreign(o.s.name, o.s.category)) &&
-                com.lumentv.core.Featured.yearOf(o.s.year, o.s.name).let { y -> y == null || year == null || kotlin.math.abs(y - year) <= 1 } }
+                com.lumentv.core.Featured.yearOf(o.s.year, o.s.name).let { y -> y == null || year == null || kotlin.math.abs(y - year) <= 1 } }).distinctBy { it.s.id }
             .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.s.name, it.s.category) }, { com.lumentv.core.SmartSearch.qualityRank(it.s.name) }))
     }
 

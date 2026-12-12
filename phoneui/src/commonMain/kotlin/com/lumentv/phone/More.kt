@@ -305,8 +305,8 @@ internal fun SportsPage(core: AppCore, p: PlaylistEntity, player: VideoPlayer) {
     }
 
     choose?.let { g ->
-        Options(g.fixture.label, g.fixture.league.label + " · choisis une chaîne", g.channels.map { c ->
-            Option(c.ch.name) { scope.launch { playChannel(core, player, c, g.fixture.label) } }
+        Options(g.fixture.label, g.fixture.league.label + " · choisis une chaîne", g.channels.zip(com.lumentv.data.sports.FrenchTvGuide.labels(g.channels.map { it.ch.name to it.ch.groupName })).map { (c, label) ->
+            Option(label) { scope.launch { playChannel(core, player, c, g.fixture.label) } }
         }) { choose = null }
     }
     val pr = prefs ?: return
