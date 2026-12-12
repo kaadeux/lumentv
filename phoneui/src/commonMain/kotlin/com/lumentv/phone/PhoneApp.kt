@@ -340,7 +340,8 @@ internal fun <T> oneEach(list: List<T>, name: (T) -> String, category: (T) -> St
 internal fun ResumeRow(core: AppCore, p: PlaylistEntity, kind: String, onOpen: (HistoryEntity) -> Unit) {
     val history by core.library.observeHistory(200).collectAsState(emptyList())
     val items = history.filter { it.playlistId == p.id && it.kind == kind && it.durationMs > 0 && it.positionMs < it.durationMs * 0.95 && it.positionMs > 60_000 }
-        .distinctBy { it.parentUid ?: Featured.baseTitle(it.title) }.take(20)
+        // One poster per title, whichever the copies watched (French, 4K…).
+        .let { l -> com.lumentv.core.Resume.groupCopies(l.distinctBy { it.parentUid ?: it.uid }, { it.title }).map { it[0] } }.take(20)
     if (items.isEmpty()) return
     Text("Reprendre la lecture", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
     LazyRow(state = rememberList("resume:$kind"), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

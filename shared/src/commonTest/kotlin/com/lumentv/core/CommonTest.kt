@@ -46,6 +46,20 @@ class CommonTest {
         assertEquals("Les Misérables", Featured.searchTitle("Les Misérables - 2012"))
     }
 
+    @Test fun copiesOfATitleAreOnePoster() {
+        fun group(vararg n: String) = Resume.groupCopies(n.toList(), { it })
+        assertEquals(1, group("FR - 12 12 12 (2026) (US)", "4K - 12 12 12 (2026) (US)").size)
+        assertEquals(2, group("FR - One Piece (1999)", "FR - One Piece (2023)").size)
+        // Another title, the same TMDB id.
+        assertEquals(1, Resume.groupCopies(listOf("NF - Russian Doll", "FR - Poupée russe"), { it }, tmdb = { "7" }).size)
+        assertEquals(2, Resume.groupCopies(listOf("FR - Alpha", "FR - Beta"), { it }, tmdb = { "0" }).size)
+        // The film finished in its other copy since is no longer to resume; the one left halfway last is.
+        val h = 3_600_000L
+        fun films(vararg f: Pair<String, Long>) = Resume.movies(f.toList(), { it.first }, { it.second }, { h })
+        assertEquals(0, films("4K - Dune (2021)" to h, "FR - Dune (2021)" to h / 2).size)
+        assertEquals(listOf(2), films("4K - Dune (2021)" to h / 2, "FR - Dune (2021)" to h).map { it.size })
+    }
+
     @Test fun lettersInPlaceOfALogo() {
         assertEquals("F2", logoLetters("FR| FRANCE 2 HD"))
         assertEquals("ARTE", logoLetters("FR| ARTE HD \u1D3F\u1D2C\u1D42"))

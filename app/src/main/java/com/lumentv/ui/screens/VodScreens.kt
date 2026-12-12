@@ -459,10 +459,11 @@ private class ResumeItem(val key: String, val title: String, val line: String?, 
 private fun resumeMovies(vm: MainViewModel, pid: Long, history: List<HistoryEntity>): List<ResumeItem> {
     val context = LocalContext.current
     return remember(history, pid) {
-        history.filter { it.kind == HistoryKind.MOVIE && it.playlistId == pid && com.lumentv.core.Resume.movieToResume(it.positionMs, it.durationMs) }
-            .take(com.lumentv.core.Resume.LIMIT).map { h ->
+        com.lumentv.core.Resume.movies(history.filter { it.kind == HistoryKind.MOVIE && it.playlistId == pid }, { it.title }, { it.positionMs }, { it.durationMs })
+            .map { copies ->
+                val h = copies[0]
                 ResumeItem(h.key, h.title, com.lumentv.core.Resume.remaining(h.positionMs, h.durationMs), h.image,
-                    h.positionMs.toFloat() / h.durationMs.coerceAtLeast(1), { PlayerLauncher.movie(context, pid, h.uid, true) }, listOf(h.key), Screen.MovieDetail(pid, h.uid))
+                    h.positionMs.toFloat() / h.durationMs.coerceAtLeast(1), { PlayerLauncher.movie(context, pid, h.uid, true) }, copies.map { it.key }, Screen.MovieDetail(pid, h.uid))
             }
     }
 }
@@ -476,12 +477,15 @@ private fun resumeSeries(vm: MainViewModel, pid: Long, history: List<HistoryEnti
     val context = LocalContext.current
     @Suppress("UNCHECKED_CAST")
     val items by produceState(vm.memo["resume:s:$pid"] as? List<ResumeItem> ?: emptyList(), history, pid) {
-        value = history.filter { it.kind == HistoryKind.EPISODE && it.playlistId == pid && it.parentUid != null }
-            .groupBy { it.parentUid!! }.values.map { eps -> com.lumentv.core.Resume.furthest(eps, { it.subtitle }, { it.watchedAt }) to eps.map { it.key } to eps.maxOf { it.watchedAt } }
+        val bySeries = history.filter { it.kind == HistoryKind.EPISODE && it.playlistId == pid && it.parentUid != null }.groupBy { it.parentUid!! }
+        val known = bySeries.keys.associateWith { vm.graph.library.seriesByUid(pid, it)?.s }
+        // The copies of a series (French, 4K…) are one poster.
+        value = com.lumentv.core.Resume.groupCopies(bySeries.keys.toList(), { known[it]?.name ?: bySeries.getValue(it)[0].title }, { known[it]?.year }, { known[it]?.tmdb })
+            .map { copies -> copies.flatMap { bySeries.getValue(it) } }.map { eps -> com.lumentv.core.Resume.furthest(eps, { it.subtitle }, { it.watchedAt }) to eps.map { it.key } to eps.maxOf { it.watchedAt } }
             .sortedByDescending { it.second }.map { it.first }
             .mapNotNull { (h, keys) ->
                 val sUid = h.parentUid!!
-                val cover = vm.graph.library.seriesByUid(pid, sUid)?.s?.cover ?: h.image
+                val cover = known[sUid]?.cover ?: h.image
                 if (!com.lumentv.core.Resume.watched(h.positionMs, h.durationMs)) {
                     ResumeItem(sUid, h.title, listOfNotNull(h.subtitle?.substringBefore(" · "), com.lumentv.core.Resume.remaining(h.positionMs, h.durationMs)).joinToString(" · "),
                         cover, if (h.durationMs > 0) h.positionMs.toFloat() / h.durationMs else null,

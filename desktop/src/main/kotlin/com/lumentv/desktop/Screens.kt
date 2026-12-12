@@ -580,8 +580,9 @@ private class ResumeItem(val key: String, val title: String, val line: String?, 
 /** Films started and not finished, the last watched first. */
 @Composable
 private fun resumeMovies(state: AppState): List<ResumeItem> = remember(state.doc.history, state.activeKey) {
-    state.historyOf(Kind.MOVIE).filter { com.lumentv.core.Resume.movieToResume(it.positionMs, it.durationMs) }.take(com.lumentv.core.Resume.LIMIT).map { h ->
-        ResumeItem(h.uid, com.lumentv.core.Featured.shortTitle(h.title), com.lumentv.core.Resume.remaining(h.positionMs, h.durationMs), h.image, ratio(h), { state.resume(h) }, Kind.MOVIE, listOf(h.uid))
+    com.lumentv.core.Resume.movies(state.historyOf(Kind.MOVIE), { it.title }, { it.positionMs }, { it.durationMs }).map { copies ->
+        val h = copies[0]
+        ResumeItem(h.uid, com.lumentv.core.Featured.shortTitle(h.title), com.lumentv.core.Resume.remaining(h.positionMs, h.durationMs), h.image, ratio(h), { state.resume(h) }, Kind.MOVIE, copies.map { it.uid })
     }
 }
 
@@ -593,11 +594,15 @@ private fun resumeMovies(state: AppState): List<ResumeItem> = remember(state.doc
 private fun resumeSeries(state: AppState, onOpen: (Se) -> Unit): List<ResumeItem> {
     val c = state.catalog ?: return emptyList()
     val items by produceState(emptyList<ResumeItem>(), state.doc.history, state.activeKey, c) {
-        value = state.historyOf(Kind.EPISODE).filter { it.parentUid != null }.groupBy { it.parentUid!! }.values
+        val bySeries = state.historyOf(Kind.EPISODE).filter { it.parentUid != null }.groupBy { it.parentUid!! }
+        val known = c.series.filter { it.uid in bySeries }.associateBy { it.uid }
+        // The copies of a series (French, 4K…) are one poster.
+        value = com.lumentv.core.Resume.groupCopies(bySeries.keys.mapNotNull { known[it] }, { it.name }, { it.year }, { it.tmdb })
+            .map { copies -> copies.flatMap { bySeries.getValue(it.uid) } }
             // The furthest episode reached, not the last one watched (an earlier one watched again does not count).
             .map { eps -> com.lumentv.core.Resume.furthest(eps, { it.subtitle }, { it.watchedAt }) to eps.map { it.uid } }
             .mapNotNull { (h, uids) ->
-                val s = c.series.firstOrNull { it.uid == h.parentUid } ?: return@mapNotNull null
+                val s = known[h.parentUid] ?: return@mapNotNull null
                 if (!com.lumentv.core.Resume.watched(h.positionMs, h.durationMs)) {
                     ResumeItem(s.uid, s.name, listOfNotNull(h.subtitle?.substringBefore(" · "), com.lumentv.core.Resume.remaining(h.positionMs, h.durationMs)).joinToString(" · "),
                         s.cover ?: h.image, ratio(h), { state.resume(h) }, Kind.EPISODE, uids)
