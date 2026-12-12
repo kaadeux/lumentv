@@ -154,7 +154,7 @@ class PlayerWindow private constructor(private val state: AppState) {
     private var noticeUntil = 0L
     private val timeNow = JLabel("").apply { font = Ui.font(12); foreground = Ui.dim }
     private val timeEnd = JLabel("").apply { font = Ui.font(12); foreground = Ui.dim }
-    private val seek = SeekBar { f -> val cu = item?.catchup; val len = player.status().length(); if (cu != null) moveCatchup((cu.durationMs * f).toLong()) else if (len > 0) player.controls().setTime((len * f).toLong()) }
+    private val seek = SeekBar { f -> val cu = item?.catchup; val len = player.status().length(); if (cu != null) moveCatchup((cu.durationMs * f).toLong()) else if (len > 0) jumpTo((len * f).toLong()) }
     private val playPause = Bubble(Ui.PAUSE, tooltip = "Pause / lecture (Espace)", size = 56, primary = true) { togglePause() }
     private val fullBtn = Bubble(Ui.FULL, tooltip = "Plein écran (F)") { toggleFullScreen() }
     private val muteBtn = Bubble(Ui.VOLUME, tooltip = "Muet (M)", size = 36) { toggleMute() }
@@ -165,7 +165,7 @@ class PlayerWindow private constructor(private val state: AppState) {
     private val speedBtn = Bubble(Ui.SPEED, "1.0x", "Vitesse de lecture") { cycleSpeed() }
     private val back10 = Bubble(Ui.BACK10, tooltip = "Reculer de 10 s (←)") { skip(-10_000) }
     private val fwd30 = Bubble(Ui.FWD30, tooltip = "Avancer de 30 s") { skip(30_000) }
-    private val restart = Bubble(Ui.RESTART, tooltip = "Reprendre au début") { if (item?.catchup != null) moveCatchup(0) else player.controls().setTime(0) }
+    private val restart = Bubble(Ui.RESTART, tooltip = "Reprendre au début") { if (item?.catchup != null) moveCatchup(0) else jumpTo(0) }
     private val nextBtn = Bubble(Ui.NEXT, tooltip = "Épisode suivant (N)") { playNext() }
     private val skipIntro = Bubble(label = "Passer le récap / l'intro", subtle = true, size = 38) { skipIntro() }
     private val nextCard = Bubble(Ui.NEXT, "Épisode suivant", subtle = true, size = 38) { playNext() }
@@ -305,6 +305,7 @@ class PlayerWindow private constructor(private val state: AppState) {
         listOf(back10, fwd30).forEach { b -> b.isVisible = !it.live && it.catchup == null }
         nextBtn.isVisible = it.next != null
         refreshActions()
+        val viaRelay = it.url.startsWith("http") && !it.url.substringBefore('?').endsWith(".m3u8", true) && System.getenv("LUMEN_NO_RELAY") != "1"
         val opts = buildList {
             if (it.userAgent.isNotBlank()) add(":http-user-agent=${it.userAgent}")
             if (it.startMs > 5_000) add(":start-time=${it.startMs / 1000}")
@@ -312,11 +313,14 @@ class PlayerWindow private constructor(private val state: AppState) {
             if (it.url.startsWith("http")) add(":http-reconnect")
             // Setting "Mémoire tampon stable", live: a longer wait, fewer stops on a weak connection.
             if (it.live && it.url.startsWith("http") && PcSettings.read("buffer", "normal") == "stable") { add(":network-caching=8000"); add(":live-caching=8000") }
-            // Films and episodes: 5 s before the picture, then about a minute read ahead (32 MB, then only at the pace
-            // of playback) to ride over the pauses of provider servers. The former 190 MB read in one go was too much.
+            // Films and episodes: VLC waits for this much film after every jump, so it is short; the relay is what reads
+            // ahead and rides over the pauses of provider servers (FilmCache). Without it (HLS, programmes watched again), 5 s.
             if (!it.live && it.url.startsWith("http")) {
-                add(":network-caching=${System.getenv("LUMEN_VOD_CACHING") ?: if (PcSettings.read("buffer", "normal") == "stable") "10000" else "5000"}")
-                add(":stream-filter=prefetch"); add(":prefetch-buffer-size=${System.getenv("LUMEN_VOD_AHEAD_KB") ?: "32768"}")
+                val stable = PcSettings.read("buffer", "normal") == "stable"
+                add(":network-caching=${System.getenv("LUMEN_VOD_CACHING") ?: if (viaRelay && it.catchup == null) (if (stable) "4000" else "1200") else if (stable) "10000" else "5000"}")
+                // From the nearest key picture: landing on the exact second means downloading up to 10 s of film first.
+                add(":input-fast-seek")
+                if (!viaRelay || it.catchup != null) { add(":stream-filter=prefetch"); add(":prefetch-buffer-size=32768") }
             }
             PlaybackLog.line("lecture ${it.kind} « ${it.title}${it.subtitle?.let { s -> " · $s" }.orEmpty()} »" + if (it.startMs > 0) " à ${fmt(it.startMs)}" else "")
         }
@@ -327,7 +331,8 @@ class PlayerWindow private constructor(private val state: AppState) {
         // Films and episodes go through the relay, which resumes a download the server stops feeding (StreamRelay).
         // Through the relay (encrypted DNS, HTTPS when the server allows it): films, episodes and live channels.
         // HLS (.m3u8) stays direct: its segments are addressed relative to the playlist.
-        val viaRelay = it.url.startsWith("http") && !it.url.substringBefore('?').endsWith(".m3u8", true) && System.getenv("LUMEN_NO_RELAY") != "1"
+        if (!viaRelay) StreamRelay.release()
+        jumpTimer.stop(); jumpedAt = 0
         player.media().play(if (viaRelay) StreamRelay.wrap(it.url, it.userAgent, it.live) else it.url, *opts.toTypedArray())
         player.controls().setRate(1f); speedIndex = 2; speedBtn.set(label = "1.0x")
         wake()
@@ -356,8 +361,27 @@ class PlayerWindow private constructor(private val state: AppState) {
         val it = item ?: return
         when {
             it.catchup != null -> moveCatchup(it.catchupOffset + player.status().time().coerceAtLeast(0) + if (ms > 0) 60_000 else -60_000)
-            !it.live -> player.controls().skipTime(ms)
+            !it.live -> {
+                // Several presses in a row add up from the place asked for, not from where the picture still is.
+                val from = if (System.currentTimeMillis() - jumpedAt < 1_500) jumpTarget else player.status().time()
+                jumpTo(from + ms)
+            }
         }
+    }
+
+    private var jumpTarget = 0L
+    private var jumpedAt = 0L
+    private val jumpTimer = Timer(250) { player.controls().setTime(jumpTarget) }.apply { isRepeats = false }
+
+    /** Moves at once; presses that follow closely make one last jump, the server is not asked for each place in between. */
+    private fun jumpTo(ms: Long) {
+        val len = player.status().length()
+        val now = System.currentTimeMillis()
+        val quick = now - jumpedAt < 600
+        jumpTarget = ms.coerceIn(0, if (len > 0) (len - 5_000).coerceAtLeast(0) else Long.MAX_VALUE)
+        jumpedAt = now
+        if (len > 0) { seek.played = jumpTarget.toFloat() / len; seek.repaint(); timeNow.text = fmt(jumpTarget) }
+        if (quick) jumpTimer.restart() else { jumpTimer.stop(); player.controls().setTime(jumpTarget) }
     }
 
     /** Asks the server for the programme from this moment (to the minute, as its addresses are written). */
@@ -547,8 +571,8 @@ class PlayerWindow private constructor(private val state: AppState) {
         if (noticeUntil in 1..System.currentTimeMillis()) { noticeUntil = 0; if (message.foreground == Color.WHITE) { message.foreground = Ui.dim; message.text = "" } }
         val pos = it.catchupOffset + player.status().time(); val len = it.catchup?.durationMs ?: player.status().length()
         if (!it.live && len > 0) {
-            if (!seek.isDragging) { seek.played = pos.toFloat() / len; seek.repaint() }
-            timeNow.text = fmt(pos); timeEnd.text = fmt(len)
+            if (!seek.isDragging && !jumpTimer.isRunning) { seek.played = pos.toFloat() / len; seek.repaint(); timeNow.text = fmt(pos) }
+            timeEnd.text = fmt(len)
         }
         refreshActions()
         if (learnIntroAt in 1..System.currentTimeMillis()) { seriesKey()?.let { Markers.setIntroEnd(it, player.status().time() - 15_000) }; learnIntroAt = 0 }
@@ -618,7 +642,9 @@ class PlayerWindow private constructor(private val state: AppState) {
     private fun close() {
         saveNow()
         if (player.fullScreen().isFullScreen) player.fullScreen().set(false)
+        jumpTimer.stop()
         player.controls().stop()
+        StreamRelay.release()
         if (item != null) { ScreenGuard.stopped(); presenceKey?.let { k -> Thread { runBlocking { state.presence.leave(k) } }.start() } }
         item = null
         if (overlayOn) { player.overlay().enable(false); overlayOn = false }

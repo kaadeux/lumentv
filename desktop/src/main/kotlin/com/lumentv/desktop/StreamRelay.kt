@@ -28,7 +28,23 @@ object StreamRelay {
         .readTimeout(SILENCE_MS, TimeUnit.MILLISECONDS).retryOnConnectionFailure(true).build()
     /** Live channels: no byte to resume at; a longer silence is allowed before the player's own reconnection. */
     private val liveHttp = http.newBuilder().readTimeout(15, TimeUnit.SECONDS).build()
-    private class Target(val url: String, val userAgent: String, val live: Boolean)
+    private class Target(val url: String, val userAgent: String, val live: Boolean) {
+        /** Films and episodes whose server gives any part of the file. */
+        @Volatile var cache: FilmCache? = null
+        /** Where the provider sent us the last time: asked directly, a jump saves its redirection. */
+        @Volatile var direct: String? = null
+        @Volatile var closed = false
+        /** The server only gives the whole: nothing is kept. */
+        @Volatile var plain = false
+        /** The connection being opened, cut when the film is closed: closing the player never waits for the server. */
+        @Volatile private var opening: okhttp3.Call? = null
+        fun execute(call: okhttp3.Call): Response? {
+            opening = call
+            if (closed) call.cancel()
+            return try { runCatching { call.execute() }.getOrNull() } finally { opening = null }
+        }
+        fun cut() { closed = true; opening?.cancel() }
+    }
     private val targets = object : LinkedHashMap<String, Target>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Target>) = size > 8
     }
@@ -42,9 +58,52 @@ object StreamRelay {
     /** The address VLC should open instead of [url]. */
     fun wrap(url: String, userAgent: String, live: Boolean = false): String {
         val token = java.util.UUID.randomUUID().toString().replace("-", "")
+        release() // one connection: the film watched before gives it back first
         synchronized(targets) { targets[token] = Target(url, userAgent, live) }
         // The file name is kept so VLC still recognises the container (.mkv, .mp4…).
         return "http://127.0.0.1:${server.localPort}/$token/${url.substringBefore('?').substringAfterLast('/')}"
+    }
+
+    /** Nothing plays any more: the provider's connection and the film kept on disk are let go. */
+    fun release() {
+        val all = synchronized(targets) { targets.values.toList() }
+        for (t in all) { t.cut(); synchronized(t) { t.cache?.close(); t.cache = null } }
+    }
+
+    /** VLC's request answered from the film's cache. */
+    private fun serveCached(cache: FilmCache, range: String?, out: OutputStream) {
+        val m = range?.let { Regex("bytes=(\\d+)-(\\d*)").find(it) }
+        val first = m?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val last = (m?.groupValues?.get(2)?.toLongOrNull() ?: (cache.length - 1)).coerceAtMost(cache.length - 1)
+        if (first > last) return out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */${cache.length}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+        val status = if (m != null) "206 Partial Content" else "200 OK"
+        out.write(("HTTP/1.1 $status\r\nContent-Type: ${cache.contentType}\r\nAccept-Ranges: bytes\r\nContent-Length: ${last - first + 1}\r\n" +
+            (if (m != null) "Content-Range: bytes $first-$last/${cache.length}\r\n" else "") + "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+        val buf = ByteArray(64 * 1024)
+        var pos = first
+        val request = cache.enter()
+        try {
+            while (pos <= last) {
+                val n = cache.read(request, pos, buf)
+                if (n < 0) return
+                val k = minOf(n.toLong(), last - pos + 1).toInt()
+                try { out.write(buf, 0, k) } catch (e: java.io.IOException) { return } // VLC closed or seeks elsewhere
+                pos += k
+            }
+        } finally { cache.leave() }
+    }
+
+    /** The film from byte [from] on; null when the server does not answer with that part. */
+    private fun openAt(t: Target, from: Long): Pair<okhttp3.Call, Response>? {
+        for (url in listOfNotNull(t.direct, t.url)) {
+            val call = http.newCall(request(t, url, "GET", "bytes=$from-"))
+            val r = t.execute(call)
+            if (r?.code == 206) { t.direct = r.request.url.toString().takeIf { it != t.url }; return call to r }
+            r?.close()
+            if (url == t.direct) t.direct = null
+        }
+        return null
     }
 
     private fun serve(client: Socket) = client.use { c ->
@@ -57,7 +116,29 @@ object StreamRelay {
         val target = synchronized(targets) { targets[token] } ?: return c.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
         val range = headers.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
         val out = c.getOutputStream()
-        var upstream = open(target, method, range) ?: return out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray())
+        var ready: Response? = null
+        if (!target.live && method == "GET") {
+            val cache = synchronized(target) {
+                target.cache ?: if (target.closed || target.plain) null else {
+                    val from = (range?.substringAfter("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L) / FilmCache.BLOCK
+                    val call = http.newCall(request(target, target.url, "GET", "bytes=${from * FilmCache.BLOCK}-"))
+                    val r = target.execute(call)
+                    val length = r?.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                    if (r != null && r.code == 206 && length != null && length > 0) {
+                        target.direct = r.request.url.toString().takeIf { it != target.url }
+                        FilmCache(length, r.header("Content-Type") ?: "application/octet-stream", { openAt(target, it) })
+                            .also { it.start(call to r, from); target.cache = it }
+                    } else {
+                        // No parts here (a programme watched again…): passed on as it comes. This answer serves if it starts at 0.
+                        if (r != null && r.isSuccessful) { target.plain = true; if (from == 0L) ready = r else r.close() } else r?.close()
+                        null
+                    }
+                }
+            }
+            if (cache != null) return serveCached(cache, range, out)
+            if (target.closed) { ready?.close(); return }
+        }
+        var upstream = ready ?: open(target, method, range) ?: return out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray())
         try {
             // Status and the headers VLC needs, as the provider sent them.
             val head = StringBuilder("HTTP/1.1 ${upstream.code} ${upstream.message.ifBlank { "OK" }}\r\n")
@@ -103,11 +184,14 @@ object StreamRelay {
         }
     }
 
-    private fun open(t: Target, method: String, range: String?): Response? = runCatching {
-        val b = Request.Builder().url(t.url).method(if (method == "HEAD") "HEAD" else "GET", null)
+    private fun request(t: Target, url: String, method: String, range: String?): Request {
+        val b = Request.Builder().url(url).method(if (method == "HEAD") "HEAD" else "GET", null)
         if (t.userAgent.isNotBlank()) b.header("User-Agent", t.userAgent)
         b.header("Accept-Encoding", "identity") // the bytes as they are: sizes and Range positions must match the file
         if (range != null) b.header("Range", range)
-        (if (t.live) liveHttp else http).newCall(b.build()).execute()
-    }.getOrNull()
+        return b.build()
+    }
+
+    private fun open(t: Target, method: String, range: String?): Response? =
+        runCatching { (if (t.live) liveHttp else http).newCall(request(t, t.url, method, range)).execute() }.getOrNull()
 }
