@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
@@ -50,7 +51,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 
 enum class Section(val label: String, val icon: ImageVector) {
-    Live("Direct", Icons.Filled.LiveTv), Sports("Sports", Icons.Filled.SportsSoccer), Movies("Films", Icons.Filled.Movie), Series("Séries", Icons.Filled.VideoLibrary),
+    Live("Direct", Icons.Filled.LiveTv), Guide("Guide TV", Icons.Filled.CalendarMonth), Sports("Sports", Icons.Filled.SportsSoccer), Movies("Films", Icons.Filled.Movie), Series("Séries", Icons.Filled.VideoLibrary),
     Search("Recherche", Icons.Filled.Search), Favorites("Favoris", Icons.Filled.Favorite), History("Historique", Icons.Filled.History),
     Downloads("Téléchargés", Icons.Filled.Download),
     Settings("Paramètres", Icons.Filled.Settings),
@@ -139,6 +140,7 @@ fun Shell(state: AppState) {
                 // Each section keeps its scroll positions while another one is shown.
                 else -> sectionStates.SaveableStateProvider(section.name) { when (section) {
                     Section.Live -> LiveScreen(state)
+                    Section.Guide -> GuideScreen(state)
                     Section.Sports -> SportsScreen(state)
                     Section.Movies -> MoviesScreen(state)
                     Section.Series -> SeriesScreen(state)
