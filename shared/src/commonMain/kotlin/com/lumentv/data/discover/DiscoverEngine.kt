@@ -79,7 +79,7 @@ class DiscoverEngine(private val tmdb: Tmdb, private val retryMs: Long = 30_000)
         val idx = input.index
         val byUid = (if (series) idx.series else idx.movies).associateBy({ it.item.uid }, { it.item })
         // Not a copy in another language ("DE - …", "(ITA)"): the rows are for a French family.
-        fun ok(v: VodLite) = v.category !in input.hidden && !Featured.foreign(v.name, v.category) && !Featured.otherLanguage(v.name)
+        fun ok(v: VodLite) = v.category !in input.hidden && !Featured.foreign(v.name, v.category) && !Featured.otherLanguage(v.name, v.category)
 
         // 1. The playlist alone; the series followed with new episodes as soon as they are known (the list may be asked).
         // Without the sport replays some lists file among the films: dozens of matches a day, no picture.

@@ -430,8 +430,8 @@ fun SeriesDetailScreen(vm: MainViewModel, playlistId: Long, uid0: String) {
                 scope.launch { vm.graph.transfers.downloadEpisode(e, series?.s?.name ?: e.title); vm.show("Téléchargement lancé") } })
         }, onDismiss = { epMenu = null }, subtitle = dl?.let { "Téléchargement : " + it.status })
     }
-    if (versionMenu) OptionsDialog("Version", versions.map { v ->
-        MenuOption(com.lumentv.core.Featured.versionLabel(v.s.name) + (com.lumentv.core.Featured.rating(v.s.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.s.uid == uid) { uid = v.s.uid }
+    if (versionMenu) OptionsDialog("Version", versions.zip(com.lumentv.core.Featured.versionLabels(versions.map { it.s.name to it.s.category })).map { (v, label) ->
+        MenuOption(label + (com.lumentv.core.Featured.rating(v.s.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.s.uid == uid) { uid = v.s.uid }
     }, onDismiss = { versionMenu = false }, subtitle = "La même série en plusieurs langues ou qualités")
     val onVersions: (() -> Unit)? = if (versions.size > 1) ({ versionMenu = true }) else null
     val phone = com.lumentv.ui.LocalPhone.current
@@ -804,7 +804,7 @@ private fun MovieDetailTv(vm: MainViewModel, playlistId: Long, startUid: String)
                 HeroButton("▶  Reprendre à ${clock(h!!.positionMs)}", primary = true, modifier = Modifier.focusRequester(focus).remembered(buttons, first = true)) { PlayerLauncher.movie(context, playlistId, uid, true) }
                 HeroButton("Depuis le début", modifier = Modifier.remembered(buttons)) { PlayerLauncher.movie(context, playlistId, uid, false) }
             } else HeroButton("▶  Lecture", primary = true, modifier = Modifier.focusRequester(focus).remembered(buttons, first = true)) { PlayerLauncher.movie(context, playlistId, uid, false) }
-            if (versions.size > 1) HeroButton("Version : ${com.lumentv.core.Featured.versionLabel(m.m.name)}  ▾", modifier = Modifier.remembered(buttons)) { versionMenu = true }
+            if (versions.size > 1) HeroButton("Version : ${com.lumentv.core.Featured.versionLabel(m.m.name, m.m.category)}  ▾", modifier = Modifier.remembered(buttons)) { versionMenu = true }
             HeroButton(if (m.isFavorite) "★  Dans ma liste" else "+  Ma liste", modifier = Modifier.remembered(buttons)) { scope.launch { vm.graph.library.toggleFavorite(playlistId, PrefKind.MOVIE, uid) } }
             HeroButton(modifier = Modifier.remembered(buttons), text = when (dl?.status) {
                 com.lumentv.data.db.TransferStatus.DONE -> "⬇  Téléchargé"
@@ -831,8 +831,8 @@ private fun MovieDetailTv(vm: MainViewModel, playlistId: Long, startUid: String)
             modifier = Modifier.fillMaxWidth(0.6f).padding(top = 4.dp)) }
         Text(m.m.category, style = MaterialTheme.typography.bodySmall, color = Palette.TextDim, modifier = Modifier.padding(top = 6.dp, bottom = 20.dp))
     }
-    if (versionMenu) OptionsDialog("Version", versions.map { v ->
-        MenuOption(com.lumentv.core.Featured.versionLabel(v.m.name) + (com.lumentv.core.Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == uid) { uid = v.m.uid }
+    if (versionMenu) OptionsDialog("Version", versions.zip(com.lumentv.core.Featured.versionLabels(versions.map { it.m.name to it.m.category })).map { (v, label) ->
+        MenuOption(label + (com.lumentv.core.Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == uid) { uid = v.m.uid }
     }, onDismiss = { versionMenu = false }, subtitle = "La même œuvre en plusieurs qualités ou langues")
     LaunchedEffect(m.m.id) { delay(80); runCatching { focus.requestFocus() } }
 }
@@ -887,7 +887,7 @@ private fun SeriesDetailTv(
                 modifier = (if (next == null) Modifier.focusRequester(focus) else Modifier).remembered(buttons, first = next == null)) {
                 scope.launch { vm.graph.library.toggleFavorite(playlistId, PrefKind.SERIES, uid) }
             }
-            onVersions?.let { HeroButton("Version : ${com.lumentv.core.Featured.versionLabel(s.s.name)}  ▾", modifier = Modifier.remembered(buttons), onClick = it) }
+            onVersions?.let { HeroButton("Version : ${com.lumentv.core.Featured.versionLabel(s.s.name, s.s.category)}  ▾", modifier = Modifier.remembered(buttons), onClick = it) }
             eps?.filter { it.season == season }?.takeIf { it.isNotEmpty() }?.let { list ->
                 val all = list.all { watched(it) }
                 HeroButton(if (all) "Saison $season : non vue" else "Saison $season vue", modifier = Modifier.remembered(buttons)) { markWatched(list, !all) }

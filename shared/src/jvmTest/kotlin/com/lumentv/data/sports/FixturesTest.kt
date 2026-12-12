@@ -45,6 +45,13 @@ class FixturesTest {
         assertTrue(FrenchTvGuide.channelKey("FR: LIGUE 1+ ◉ ᴿᴬᵂ") == FrenchTvGuide.channelKey("Ligue 1+"))
         assertTrue(FrenchTvGuide.frenchOrPlain("VIP: LIGUE 1+ 4 ᴴᴰ"))
         assertFalse(FrenchTvGuide.frenchOrPlain("UK: LIGUE 1 PPV | MATCH 4"))
+        // Another provider's names: the main Ligue 1+ numbered 1, "SP|" for sport in a French group.
+        assertEquals(FrenchTvGuide.channelKey("Ligue 1+"), FrenchTvGuide.channelKey("FR| LIGUE 1+ 1 HD"))
+        assertEquals(FrenchTvGuide.channelKey("Ligue 1+ 4"), FrenchTvGuide.channelKey("FR| LIGUE1 + 4"))
+        assertEquals(FrenchTvGuide.channelKey("Canal+ Sport 360"), FrenchTvGuide.channelKey("SP| CANAL+ 360 FHD"))
+        assertTrue(FrenchTvGuide.french("SP| CANAL+ FOOT FHD", "FR| SPORTS HD"))
+        assertFalse(FrenchTvGuide.french("SP| DAZN 1 FHD", "SP| DEPORTES"))
+        assertTrue(FrenchTvGuide.french("FR| SPORT EN FRANCE", "FR| SPORTS HD"))
         assertEquals(listOf("FR: LIGUE1+ 4 ⱽᴵᴾ ᴴᴰ"), FrenchTvGuide.best(listOf("##### LIGUE1+ ⱽᴵᴾ ᴴᴰ ######", "FR: LIGUE1+ 4 ⱽᴵᴾ ᴴᴰ")) { it })
         // Every copy, the best first: the 4K one too.
         assertEquals(listOf("FR: CANAL+ LIVE 2 ᴴᴰ", "FR: CANAL+ FOOT 4K", "FR: CANAL+ FOOT ᴿᴬᵂ", "FR: CANAL+ FOOT HEVC"),

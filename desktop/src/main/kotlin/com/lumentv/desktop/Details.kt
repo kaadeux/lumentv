@@ -164,7 +164,7 @@ fun MovieDetail(state: AppState, m0: Mv, onBack: () -> Unit) {
                     TitleArt(com.lumentv.data.frenchTitle(m.name, t), t?.logo, 40.sp, 120.dp)
                     val meta = listOfNotNull(ratingText(t, details?.rating ?: m.rating), year?.toString(), details?.durationSecs?.takeIf { it > 0 }?.let { "${it / 3600} h ${"%02d".format(it / 60 % 60)}" },
                         details?.genre?.split(',')?.take(3)?.joinToString(" • ") { it.trim() }?.takeIf { it.isNotBlank() },
-                        Featured.versionLabel(m.name).takeIf { it != "Version" })
+                        Featured.versionLabel(m.name, m.category).takeIf { it != "Version" })
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(meta.joinToString("  ·  "), color = Pal.text.copy(alpha = 0.85f))
                         if (state.isWatched(Kind.MOVIE, m.uid)) Chip("REGARDÉ", green, green.copy(alpha = 0.15f))
@@ -172,7 +172,7 @@ fun MovieDetail(state: AppState, m0: Mv, onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Pill(if (resumable) "Reprendre" else "Lecture", { PlayerWindow.open(state, item()) }, Icons.Filled.PlayArrow, primary = true)
                         if (resumable) Pill("Depuis le début", { PlayerWindow.open(state, item(fromStart = true)) })
-                        if (versions.size > 1) MenuPill("Version : ${Featured.versionLabel(m.name)}  ▾", versions.map { v -> Featured.versionLabel(v.name) to { uid = v.uid } })
+                        if (versions.size > 1) MenuPill("Version : ${Featured.versionLabel(m.name, m.category)}  ▾", versions.zip(Featured.versionLabels(versions.map { it.name to it.category })).map { (v, label) -> label to { uid = v.uid } })
                         DownloadButton(state, m.uid, { item(fromStart = true) }, compact = false)
                     }
                     if (resumable) Text("Reprendre à ${PlayerWindow.fmt(h!!.positionMs)}" + if (h.durationMs > 0) " · ${h.positionMs * 100 / h.durationMs} % vu" else "", color = Pal.dim)
@@ -230,7 +230,7 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
                         details?.genre?.takeIf { it.isNotBlank() } ?: s.category).joinToString("  ·  "), color = Pal.text.copy(alpha = 0.85f))
                     if (target >= 0 || versions.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (target >= 0) Pill(targetLabel, { PlayerWindow.open(state, item(target)) }, Icons.Filled.PlayArrow, primary = true)
-                        if (versions.size > 1) MenuPill("Version : ${Featured.versionLabel(s.name)}  ▾", versions.map { v -> Featured.versionLabel(v.name) to { uid = v.uid } })
+                        if (versions.size > 1) MenuPill("Version : ${Featured.versionLabel(s.name, s.category)}  ▾", versions.zip(Featured.versionLabels(versions.map { it.name to it.category })).map { (v, label) -> label to { uid = v.uid } })
                         if (target >= 0) {
                             val e = eps[target]
                             Text("$targetLabel : S${e.season} E${e.episode} • ${e.title}", color = Pal.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)

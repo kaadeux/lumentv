@@ -35,7 +35,7 @@ open class TitleIndex(prepared: Prepared) {
             (if (english.isBlank()) emptyList() else map[key(english)].orEmpty())).distinctBy { it.id }
         if (candidates.isEmpty()) return null
         val sameYear = candidates.filter { c -> val y = Featured.yearOf(c.year, c.name); y == null || year == null || kotlin.math.abs(y - year) <= 1 }
-        return sameYear.minWithOrNull(compareBy({ SmartSearch.languageRank(it.name) }, { SmartSearch.qualityRank(it.name) }))
+        return sameYear.minWithOrNull(compareBy({ SmartSearch.languageRank(it.name, it.category) }, { SmartSearch.qualityRank(it.name) }))
     }
 
     /** Also by its English title, when known: lists often name foreign titles in English ("A Couple of Lies" = "Bytet"). */
@@ -45,11 +45,11 @@ open class TitleIndex(prepared: Prepared) {
         // Copies in another language ("DE - …", "(ITA)") are left out too: never shown in the rows, and on a list of every
         // country they were most of the titles, too many for a TV's memory.
         // "(US)" or "(EN)" after the title only puts the copy after the French ones: "EN - FROM (2022) (US)" is the series.
-        private fun keep(v: VodLite) = !Featured.foreign(v.name, v.category) && !Featured.otherLanguage(v.name)
+        private fun keep(v: VodLite) = !Featured.foreign(v.name, v.category) && !Featured.otherLanguage(v.name, v.category)
 
         /** The titles kept, each cleaned for the search and the rows. */
         fun prepare(list: List<VodLite>): List<SmartSearch.Entry<VodLite>> =
-            list.mapNotNull { v -> if (keep(v)) SmartSearch.Entry(v, v.name) else null }
+            list.mapNotNull { v -> if (keep(v)) SmartSearch.Entry(v, v.name, v.category) else null }
 
         /**
          * The same on every core: 234 000 titles took 11 s on a TV's single core, the Films rows waiting meanwhile.

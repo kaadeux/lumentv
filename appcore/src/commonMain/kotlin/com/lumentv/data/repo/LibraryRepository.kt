@@ -117,7 +117,7 @@ class LibraryRepository(private val db: AppDatabase) {
         db.vod().searchMovies(base, 80).filter { it.m.playlistId == m.playlistId && com.lumentv.core.Featured.baseTitle(it.m.name) == base &&
                 (it.m.id == m.id || !com.lumentv.core.Featured.foreign(it.m.name, it.m.category)) }
             // The French copies first, then the subtitled and the others; the playlist's order in each.
-            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.m.name) }, { it.m.number }))
+            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.m.name, it.m.category) }, { it.m.number }))
     }
 
     /** The copy a film's page opens on: its French one when the list has it, whichever copy was clicked. */
@@ -137,7 +137,7 @@ class LibraryRepository(private val db: AppDatabase) {
         db.vod().searchSeries(base, 80).filter { o -> o.s.playlistId == s.playlistId && com.lumentv.core.Featured.baseTitle(o.s.name) == base &&
                 (o.s.id == s.id || !com.lumentv.core.Featured.foreign(o.s.name, o.s.category)) &&
                 com.lumentv.core.Featured.yearOf(o.s.year, o.s.name).let { y -> y == null || year == null || kotlin.math.abs(y - year) <= 1 } }
-            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.s.name) }, { com.lumentv.core.SmartSearch.qualityRank(it.s.name) }))
+            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.s.name, it.s.category) }, { com.lumentv.core.SmartSearch.qualityRank(it.s.name) }))
     }
 
     /** A category's films or series for a row of the Films / Séries home: one per title, newest first. */

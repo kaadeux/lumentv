@@ -97,4 +97,28 @@ class HistoryNamesTest {
         assertEquals("Français", Featured.versionLabel("FR - Stick (2025) (US)"))
         assertEquals("Anglais", Featured.versionLabel("EN - Stick (2025) (US)"))
     }
+
+    /** A list that writes the language in the category: "|FR| …", "|IN| TAMIL MOVIES". */
+    @Test fun languageOfTheCategory() {
+        assertTrue(Featured.french("4K - Elle (2026) (CA)", "|FR| 4K/UHD SERIES"))
+        assertFalse(Featured.french("EN - Elle (2026)", "|FR| 4K/UHD SERIES"))
+        assertEquals(0, SmartSearch.languageRank("4K - Elle (2026) (CA)", "|FR| 4K/UHD SERIES"))
+        assertTrue(Featured.otherLanguage("TM - Ayogya", "|IN| TAMIL MOVIES"))
+        assertTrue(Featured.otherLanguage("Gül Masalı 16. Bölüm", "|TR| DIZI/SERIE"))
+        assertTrue(Featured.otherLanguage("ENG - Layer Cake  (2004)", "|IN| HINDI SUBS"))
+        assertFalse(Featured.otherLanguage("QFR - Pédalo (2025)", "|QC| FILMS"))
+        assertFalse(Featured.otherLanguage("NF - Wentworth", "|MULTI| NETFLIX SERIES"))
+        assertFalse(Featured.otherLanguage("FR - The Union (2024)", "|FR| FILMS UHD"))
+        assertFalse(Featured.otherLanguage("Dune (2021)", "Séries TF1+ | M6+ | FTV"))
+        assertEquals("pédalo".replace("é", "e"), Featured.baseTitle("QFR - Pédalo (2025)"))
+        assertEquals("Québécois", Featured.versionLabel("QFR - Pédalo (2025)"))
+    }
+
+    @Test fun versionLabelsNeverAlike() {
+        assertEquals(listOf("4K · Français", "Français · Action/aventure", "Français · Saga"), Featured.versionLabels(listOf(
+            "FR - Jumanji (1995)" to "|FR| FILMS UHD", "FR - Jumanji (1995)" to "|FR| ACTION/AVENTURE", "FR - Jumanji  (1995)" to "|FR| SAGA")))
+        assertEquals(listOf("Français · Saga", "Français · Saga (2)", "Anglais"), Featured.versionLabels(listOf(
+            "FR - Scream 3 (2000)" to "|FR| SAGA", "FR - Scream 3  (2000)" to "|FR| SAGA", "EN - Scream 3 (2000)" to "|EN| HORROR")))
+        assertEquals("4K · Français", Featured.versionLabel("4K - Elle (2026) (CA)", "|FR| 4K/UHD SERIES"))
+    }
 }

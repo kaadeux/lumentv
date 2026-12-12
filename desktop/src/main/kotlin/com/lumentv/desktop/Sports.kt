@@ -254,7 +254,7 @@ private suspend fun load(state: AppState, c: Catalog, chosen: Set<String>, days:
         val to = (games.maxOfOrNull { it.start } ?: 0) + FixtureMatcher.AFTER_MS
         val progs = c.channels.flatMap { ch -> state.guide[ch.uid].orEmpty().filter { it.start in from..to }.map { Triple(ch, normalize(it.title), it.start) } }
         val named = c.channels.mapNotNull { ch -> EventChannelParser.parse(ch.name)?.let { (l, t) -> Triple(ch, normalize(l), t) } }
-        val byKey = c.channels.filter { com.lumentv.data.sports.FrenchTvGuide.frenchOrPlain(it.name) }.groupBy { com.lumentv.data.sports.FrenchTvGuide.channelKey(it.name) }
+        val byKey = c.channels.filter { com.lumentv.data.sports.FrenchTvGuide.frenchOrPlain(it.name, it.group) }.groupBy { com.lumentv.data.sports.FrenchTvGuide.channelKey(it.name) }
         games.map { f ->
             val shows = com.lumentv.data.sports.FrenchTvGuide.broadcasts(f, listings)
             val tv = shows.firstOrNull()

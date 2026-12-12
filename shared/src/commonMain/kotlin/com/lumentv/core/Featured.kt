@@ -23,7 +23,32 @@ object Featured {
     val foreignTags: Set<String> = setOf("DE", "NL", "GR", "SC", "SE", "NO", "DK", "FI", "IS", "AL", "IR", "AR", "ES", "IT", "PT", "BR", "TR", "PL", "RU", "IN", "RO", "HU", "CZ", "SK", "BG", "HR", "RS", "SI", "UA", "IL", "KR", "JP", "CN", "TH", "VN", "PH", "ID", "MY", "PK", "BD", "AF", "KU", "LA", "MX", "EX", "BS", "MK", "LT", "LV", "EE", "GE", "AM", "AZ", "KZ", "UZ", "TW", "HK")
 
     /** A copy written for another language ("DE - Dune"): out of the search and the rows. "EN - FROM (US)" stays. */
-    fun otherLanguage(name: String): Boolean = langTag(name) in foreignTags
+    fun otherLanguage(name: String, category: String = ""): Boolean = when (val tag = langTag(name)) {
+        "FR", "EN" -> false
+        in foreignTags -> true
+        else -> copyTag(name) != "QFR" && categoryTag(category).let { it != null && (it in foreignTags || it in foreignCategories) }
+    }
+
+    /**
+     * A copy in French: "FR - …", or a title saying no language in a French category ("4K - Elle (2026) (CA)" in
+     * "|FR| 4K/UHD SERIES"). Some lists only write the language there.
+     */
+    fun french(name: String, category: String = ""): Boolean =
+        langTag(name).let { it == "FR" || (it != "EN" && it !in foreignTags && copyTag(name) !in otherCopies && categoryTag(category) == "FR") }
+
+    /** The language or country a category starts with: "|FR| DRAME", "IN| TAMIL MOVIES" → "FR", "IN"; null without. */
+    fun categoryTag(category: String): String? = categoryTag.find(category)?.groupValues?.get(1)
+
+    private val categoryTag = Regex("^\\s*\\|?\\s*([A-Z]{2,4})\\s*\\|")
+    /** Category codes that are no title tag: former Yugoslavia, Scandinavia, Somalia, Israel, Malta, Mauritius. */
+    private val foreignCategories = setOf("EXYU", "SCA", "SO", "ISR", "MT", "MU", "LAT")
+    /** Three-letter tags: from Québec, English. */
+    private val otherCopies = setOf("QFR", "ENG")
+    /** The only tag before a title, whatever its length: "QFR - Pédalo" → "QFR". */
+    private fun copyTag(name: String): String? = copyPrefix.find(name)?.groupValues?.get(1)
+
+    /** English, with two letters or three: "EN - …", "ENG - …". */
+    fun englishTag(name: String): Boolean = langTag(name) == "EN" || copyTag(name) == "ENG"
 
     /** "FR - Heart of the Beast (2026)" → "FR"; null without such a tag. */
     fun langTag(name: String): String? = langTag.find(name)?.groupValues?.get(1)?.uppercase()
@@ -110,7 +135,7 @@ object Featured {
 
     private val sportCategory = Regex(
         "\\b(SPORTS?|SOCCER|FOOT(BALL)?|BASKET(BALL)?|BASEBALL|HOCKEY|RUGBY|TENNIS|GOLF|HANDBALL|CYCLISME|MOTO(GP)?|" +
-            "F1|FORMUL[AE] ?1|NBA|NFL|NHL|MLB|AFL|UFC|MMA|WWE|BOX(E|ING)|WORLD CUP|COUPE DU MONDE)\\b",
+            "F1|FORMUL[AE] ?1|NBA|NFL|NHL|MLB|AFL|UFC|MMA|WWE|BOX(E|ING)|WORLD ?CUP|COUPE DU MONDE)\\b",
         RegexOption.IGNORE_CASE,
     )
 
@@ -139,7 +164,7 @@ object Featured {
     /** The tags a provider puts before a copy's title: "4K-SC-HDR - ", "AR-SUBS - ", "FR | ". */
     private val copyPrefix = Regex("^\\s*([A-Z0-9+]{2,4}(?:[-/][A-Z0-9+]{2,4}){0,3})\\s*(?:-\\s+|\\|\\s*)")
     private val tagNames = mapOf(
-        "FR" to "Français", "EN" to "Anglais", "DE" to "Allemand", "NL" to "Néerlandais", "GR" to "Grec", "SC" to "Scandinave",
+        "FR" to "Français", "EN" to "Anglais", "ENG" to "Anglais", "QFR" to "Québécois", "DE" to "Allemand", "NL" to "Néerlandais", "GR" to "Grec", "SC" to "Scandinave",
         "SE" to "Suédois", "NO" to "Norvégien", "DK" to "Danois", "FI" to "Finnois", "IS" to "Islandais", "AL" to "Albanais",
         "IR" to "Persan", "AR" to "Arabe", "ES" to "Espagnol", "IT" to "Italien", "PT" to "Portugais", "BR" to "Brésilien",
         "TR" to "Turc", "PL" to "Polonais", "RU" to "Russe", "IN" to "Indien", "RO" to "Roumain", "HU" to "Hongrois",
@@ -161,6 +186,34 @@ object Featured {
         val label = (tags.map { tagNames[it] ?: it } + listOfNotNull(after.takeIf { it.isNotEmpty() })).joinToString(" · ")
         return label.ifBlank { name.substringAfter(" | ", "").trim() }.ifBlank { "Version" }
     }
+
+    /** The same with what only the category says: "FR - Jumanji (1995)" in "|FR| FILMS UHD" → "4K · Français". */
+    fun versionLabel(name: String, category: String): String {
+        val label = versionLabel(name)
+        val more = listOfNotNull("4K".takeIf { "4K" !in label && uhdCategory.containsMatchIn(category) },
+            label.takeIf { it != "Version" }, "Français".takeIf { "Français" !in label && french(name, category) })
+        return more.joinToString(" · ").ifEmpty { label }
+    }
+
+    /**
+     * The copies of one title as a menu names them, never two alike: a list had 1 900 films with "Français" two or
+     * three times. Alike, they say their category ("Français · Saga"), then a number.
+     */
+    fun versionLabels(copies: List<Pair<String, String>>): List<String> {
+        fun alike(l: List<String>) = l.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val first = copies.map { (name, category) -> versionLabel(name, category) }
+        val twice = alike(first)
+        val second = first.mapIndexed { i, l ->
+            val hint = plainLetters(copies[i].second).replaceFirst(categoryTag, "").replaceFirst(categoryCode, "").trim().lowercase().replaceFirstChar { it.uppercase() }
+            if (l in twice && hint.isNotEmpty()) "$l · $hint" else l
+        }
+        val still = alike(second)
+        val seen = HashMap<String, Int>()
+        return second.map { l -> if (l !in still) l else { val n = (seen[l] ?: 0) + 1; seen[l] = n; if (n == 1) l else "$l ($n)" } }
+    }
+
+    private val categoryCode = Regex("^\\s*[A-Z]{2}\\s+[-·]\\s+")
+    private val uhdCategory = Regex("\\b(4K|UHD)\\b", RegexOption.IGNORE_CASE)
 
     /** "2026 · ★ 7,2 · MULTI": year, rating, and for a film ([name] given) which copy it is. */
     fun posterLine(year: String?, rating: String?, name: String?): String? =

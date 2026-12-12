@@ -107,7 +107,7 @@ class Vod(private val state: AppState) {
         if (base.length < 2) return listOf(m)
         // The French copies first, then the subtitled and the others; the best quality first in each.
         return c.movies.filter { Featured.baseTitle(it.name) == base && (it == m || !Featured.foreign(it.name, it.category)) }
-            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.name) }, { com.lumentv.core.SmartSearch.qualityRank(it.name) }))
+            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.name, it.category) }, { com.lumentv.core.SmartSearch.qualityRank(it.name) }))
             .ifEmpty { listOf(m) }
     }
 
@@ -119,7 +119,7 @@ class Vod(private val state: AppState) {
         return c.series.filter { o -> Featured.baseTitle(o.name) == base && (o == s || !Featured.foreign(o.name, o.category)) &&
                 // Not One Piece 2023 among the copies of One Piece 1999.
                 Featured.year(o.year).let { y -> y == null || year == null || kotlin.math.abs(y - year) <= 1 } }
-            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.name) }, { com.lumentv.core.SmartSearch.qualityRank(it.name) }))
+            .sortedWith(compareBy({ com.lumentv.core.SmartSearch.languageRank(it.name, it.category) }, { com.lumentv.core.SmartSearch.qualityRank(it.name) }))
             .ifEmpty { listOf(s) }
     }
 }

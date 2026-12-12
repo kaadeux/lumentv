@@ -121,7 +121,7 @@ internal fun MoviePage(core: AppCore, row: MovieRow, player: VideoPlayer) {
         val spec = dl?.takeIf { it.status == TransferStatus.DONE && it.filePath != null }
             ?.let { com.lumentv.data.repo.StreamSpec(DownloadManager.SCHEME + it.filePath, null, null, false) } ?: core.resolver.movie(m)
         val fromFile = spec.url.startsWith(DownloadManager.SCHEME)
-        play(core, player, spec, Featured.shortTitle(m.name), Featured.versionLabel(m.name).takeIf { it != "Version" }, fromMs, m.playlistId.takeIf { !fromFile }) { pos, dur ->
+        play(core, player, spec, Featured.shortTitle(m.name), Featured.versionLabel(m.name, m.category).takeIf { it != "Version" }, fromMs, m.playlistId.takeIf { !fromFile }) { pos, dur ->
             core.scope.launch {
                 val done = dur > 0 && pos > dur * 0.95
                 core.library.record(HistoryEntity(key, HistoryKind.MOVIE, m.playlistId, m.uid, m.name, null, m.poster, null, nowMillis(), if (done) dur else pos, dur))
@@ -160,7 +160,7 @@ internal fun MoviePage(core: AppCore, row: MovieRow, player: VideoPlayer) {
                             }
                         }
                     }
-                    if (versions.size > 1) IconAction("⇄", Featured.versionLabel(m.name)) { versionMenu = true }
+                    if (versions.size > 1) IconAction("⇄", Featured.versionLabel(m.name, m.category)) { versionMenu = true }
                 }
             }
         }
@@ -175,8 +175,8 @@ internal fun MoviePage(core: AppCore, row: MovieRow, player: VideoPlayer) {
             }
         }
     }
-    if (versionMenu) Options("Version", "La même œuvre en plusieurs qualités ou langues", versions.map { v ->
-        Option(Featured.versionLabel(v.m.name) + (Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == m.uid) { picked = v.m.uid }
+    if (versionMenu) Options("Version", "La même œuvre en plusieurs qualités ou langues", versions.zip(Featured.versionLabels(versions.map { it.m.name to it.m.category })).map { (v, label) ->
+        Option(label + (Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == m.uid) { picked = v.m.uid }
     }) { versionMenu = false }
 }
 
@@ -208,8 +208,8 @@ internal fun SeriesPage(core: AppCore, p: PlaylistEntity, row: SeriesRow, player
     androidx.compose.runtime.key(picked.s.uid) {
         SeriesCopy(core, p, picked, player, if (all.size > 1) ({ versionMenu = true }) else null)
     }
-    if (versionMenu) Options("Version", "La même série en plusieurs langues ou qualités", all.map { v ->
-        Option(Featured.versionLabel(v.s.name) + (Featured.rating(v.s.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.s.uid == picked.s.uid) { chosen = v }
+    if (versionMenu) Options("Version", "La même série en plusieurs langues ou qualités", all.zip(Featured.versionLabels(all.map { it.s.name to it.s.category })).map { (v, label) ->
+        Option(label + (Featured.rating(v.s.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.s.uid == picked.s.uid) { chosen = v }
     }) { versionMenu = false }
 }
 
@@ -311,7 +311,7 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
                         val all = inSeason.all { watched(it) }
                         IconAction(if (all) "✓" else "○", if (all) "Saison vue" else "Saison $season vue") { markWatched(inSeason, !all) }
                     }
-                    onVersions?.let { IconAction("⇄", Featured.versionLabel(s.name), it) }
+                    onVersions?.let { IconAction("⇄", Featured.versionLabel(s.name, s.category), it) }
                 }
             }
         }

@@ -16,10 +16,10 @@ object SmartSearch {
     class Entry<T>(val item: T, val norm: String, val otherLanguage: Boolean, val english: Boolean) {
         // "FR - One Piece (2023) (US)" is French: "(US)" after the title is where the series comes from. Taken for
         // English, it tied with Netflix's English copy "NF - ONE PIECE (2023) (US)", which came first.
-        constructor(item: T, title: String) : this(item, Featured.baseTitle(title).ifBlank { normalize(title) },
-            Featured.langTag(title) != "FR" && otherLang.containsMatchIn(title),
+        constructor(item: T, title: String, category: String = "") : this(item, Featured.baseTitle(title).ifBlank { normalize(title) },
+            !Featured.french(title, category) && otherLang.containsMatchIn(title),
             // "EN - One Piece" too: tied with "FR - One Piece (1999) (JP)", the English copy came first and hid the French one.
-            Featured.langTag(title) != "FR" && (Featured.langTag(title) == "EN" ||
+            !Featured.french(title, category) && (Featured.englishTag(title) ||
                 otherLang.containsMatchIn(title) && !otherLang.containsMatchIn(title.replace(englishMark, ""))))
         val compact: String = norm.replace(" ", "")
         val words: List<String> = norm.split(' ').filter { it.isNotEmpty() }
@@ -46,11 +46,10 @@ object SmartSearch {
      * French in another way (1), subtitled (2), English and other languages (3). Unmarked copies came level with the
      * French ones, and first in the list, put forward 1 190 English films out of 2 733 a list had in French too.
      */
-    fun languageRank(name: String): Int = when (val tag = Featured.langTag(name)) {
-        "FR" -> if (vost.containsMatchIn(name)) 2 else 0
-        "EN" -> 3
-        null -> untaggedRank(name)
-        else -> if (tag in Featured.foreignTags) 3 else untaggedRank(name)
+    fun languageRank(name: String, category: String = ""): Int = when {
+        Featured.french(name, category) -> if (vost.containsMatchIn(name)) 2 else 0
+        Featured.englishTag(name) || Featured.otherLanguage(name, category) -> 3
+        else -> untaggedRank(name)
     }
 
     /** No language tag in front: French by a word ("MULTI", "VF", "TRUEFRENCH": 0), else as marked after the title. */

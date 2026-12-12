@@ -126,6 +126,11 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
          */
         fun channelKey(name: String): String =
             com.lumentv.core.channelKeyName(name.replace("+", " plus ")).replace(" ", "").replace("[h265]", "").replace("plus", "+")
+                .let { sameChannel[it] ?: it }
+
+        /** Other names of one channel: the guide's "Ligue 1+" is the first of a list's "LIGUE 1+ 1 … 9". */
+        private val sameChannel = mapOf("ligue1+1" to "ligue1+", "canal+360" to "canal+sport360", "canal+sports" to "canal+sport",
+            "canal+pl" to "canal+premierleague")
 
         /**
          * The playlist's copies of one channel, the best first: FHD, then HD, then the rest (4K, RAW…), HEVC, SD. All of
@@ -142,9 +147,9 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
          * country or language in its name or group ("SPORT AR", "DAZN ARABIC", "beIN SPORTS ES"), no Arabic script.
          */
         fun french(name: String, group: String): Boolean {
-            if (!frenchOrPlain(name) || !frenchOrPlain(group)) return false
+            if (!frenchOrPlain(name, group) || !frenchOrPlain(group)) return false
             if ((name + group).any { it in '؀'..'ۿ' }) return false
-            val words = (com.lumentv.core.normalize(name) + " " + com.lumentv.core.normalize(group)).split(' ').toSet()
+            val words = (com.lumentv.core.normalize(name).replace("en france", "france") + " " + com.lumentv.core.normalize(group)).split(' ').toSet()
             // "Borussia Dortmund v Real Madrid": the English way of writing a game (French channels write "-" or "/").
             return words.none { it in foreign } && !englishGame.containsMatchIn(name)
         }
@@ -161,9 +166,11 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
         fun separator(name: String): Boolean = name.trimStart().startsWith("##") || "####" in name
 
         /** A playlist channel the viewer can use for a French broadcast: no country prefix, or FR ("VIP:" is no country). */
-        fun frenchOrPlain(name: String): Boolean {
+        fun frenchOrPlain(name: String, group: String = ""): Boolean {
             val m = countryPrefix.find(name) ?: return true
-            return m.groupValues[1].uppercase() in plainPrefixes
+            val prefix = m.groupValues[1].uppercase()
+            // "SP| CANAL+ FOOT FHD" is "sport" in "FR| SPORTS HD", and Spain anywhere else.
+            return prefix in plainPrefixes || prefix == "SP" && countryPrefix.find(group)?.groupValues?.get(1).equals("FR", true)
         }
 
         private val plainPrefixes = setOf("FR", "VIP")

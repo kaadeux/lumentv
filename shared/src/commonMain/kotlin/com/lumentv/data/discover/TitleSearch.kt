@@ -40,7 +40,7 @@ object TitleSearch {
     }
 
     /** Among copies of a title found as well (same score), the French one first: a few points, less than a level. */
-    private fun frenchFirst(v: VodLite) = 3 - SmartSearch.languageRank(v.name)
+    private fun frenchFirst(v: VodLite) = 3 - SmartSearch.languageRank(v.name, v.category)
 
     /**
      * One copy per title: the first (best) one. Two titles of the same name years apart stay both ("One Piece" 1999,

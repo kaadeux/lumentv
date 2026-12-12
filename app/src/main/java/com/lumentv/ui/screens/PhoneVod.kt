@@ -271,7 +271,7 @@ internal fun PhoneMovieDetail(vm: MainViewModel, playlistId: Long, startUid: Str
                             }
                         }
                     }
-                    if (versions.size > 1) IconAction("⇄", com.lumentv.core.Featured.versionLabel(m.m.name)) { versionMenu = true }
+                    if (versions.size > 1) IconAction("⇄", com.lumentv.core.Featured.versionLabel(m.m.name, m.m.category)) { versionMenu = true }
                 }
             }
         }
@@ -286,8 +286,8 @@ internal fun PhoneMovieDetail(vm: MainViewModel, playlistId: Long, startUid: Str
             }
         }
     }
-    if (versionMenu) OptionsDialog("Version", versions.map { v ->
-        MenuOption(com.lumentv.core.Featured.versionLabel(v.m.name) + (com.lumentv.core.Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == uid) { uid = v.m.uid }
+    if (versionMenu) OptionsDialog("Version", versions.zip(com.lumentv.core.Featured.versionLabels(versions.map { it.m.name to it.m.category })).map { (v, label) ->
+        MenuOption(label + (com.lumentv.core.Featured.rating(v.m.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.m.uid == uid) { uid = v.m.uid }
     }, onDismiss = { versionMenu = false }, subtitle = "La même œuvre en plusieurs qualités ou langues")
 }
 
@@ -340,7 +340,7 @@ internal fun PhoneSeriesDetail(
                         val all = inSeason.all { watched(it) }
                         IconAction(if (all) "✓" else "○", if (all) "Saison vue" else "Saison $season vue") { markWatched(inSeason, !all) }
                     }
-                    onVersions?.let { IconAction("⇄", com.lumentv.core.Featured.versionLabel(s.s.name), it) }
+                    onVersions?.let { IconAction("⇄", com.lumentv.core.Featured.versionLabel(s.s.name, s.s.category), it) }
                 }
             }
         }
