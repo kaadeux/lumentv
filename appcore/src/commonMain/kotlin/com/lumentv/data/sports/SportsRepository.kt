@@ -60,7 +60,7 @@ class SportsRepository(
         val m = epg.matcher(pid)
         val out = HashMap<String, MutableList<ChannelRow>>()
         frenchChannels(pid).forEach { c ->
-            m.keyFor(c.epgOverride, c.ch.epgId, c.ch.name)?.let { out.getOrPut(it) { ArrayList() } += c }
+            m.keyFor(c.epgOverride, c.ch.epgId, c.ch.name, c.ch.groupName)?.let { out.getOrPut(it) { ArrayList() } += c }
         }
         return out.also { channelIndex = Triple(pid, version, it) }
     }

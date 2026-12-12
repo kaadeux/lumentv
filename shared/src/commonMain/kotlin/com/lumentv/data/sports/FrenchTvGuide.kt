@@ -103,7 +103,7 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
          * The guide's "DAZN 1" is Belgium's (formerly Eleven: the Pro League, the Liga, the Ligue 1 there), not the list's
          * "FR| DAZN 1": PSG - Paris FC was offered on a channel showing something else. Also in the copies kept on disk.
          */
-        private fun belgian(channel: String) = channel.startsWith("DAZN", ignoreCase = true)
+        fun belgian(channel: String) = channel.startsWith("DAZN", ignoreCase = true)
 
         /**
          * The first broadcast naming both teams of [f], within about a day of the official kick-off (the official time

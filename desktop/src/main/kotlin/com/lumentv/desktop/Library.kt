@@ -7,6 +7,7 @@ import com.lumentv.core.HttpStatusException
 import com.lumentv.core.channelKeyName
 import com.lumentv.core.normalize
 import com.lumentv.data.epg.EpgMatcher
+import com.lumentv.data.epg.FrenchFill
 import com.lumentv.data.epg.XmltvParser
 import com.lumentv.data.m3u.EntryKind
 import com.lumentv.data.m3u.M3uClassifier
@@ -283,14 +284,18 @@ class Library(private val http: OkHttpClient) {
         val shift = offsetMinutes * 60_000L
         val names = HashMap<String, String>() // channelKeyName(display name) -> lowercase XMLTV id
         val progs = HashMap<String, MutableList<Prog>>()
-        open(url, userAgent).use { raw ->
+        var providerError: Throwable? = null
+        fun xml(raw: InputStream): com.lumentv.core.XmlReader {
             val input = java.io.BufferedInputStream(raw).let { b -> b.mark(2); val gz = b.read() == 0x1f && b.read() == 0x8b; b.reset(); if (gz) GZIPInputStream(b) else b }
-            val parser = org.kxml2.io.KXmlParser().apply { setInput(input, null) }
-            XmltvParser.parse(parser.asXmlReader(), onChannel = { ch -> ch.names.forEach { n -> names.putIfAbsent(channelKeyName(n), ch.id.lowercase()) } }) { pr ->
+            return org.kxml2.io.KXmlParser().apply { setInput(input, null) }.asXmlReader()
+        }
+        // The provider's guide out of reach: the French channels have theirs all the same.
+        runCatching { open(url, userAgent).use { raw ->
+            XmltvParser.parse(xml(raw), onChannel = { ch -> ch.names.forEach { n -> names.putIfAbsent(channelKeyName(n), ch.id.lowercase()) } }) { pr ->
                 if (pr.stop + shift < from || pr.start + shift > to) return@parse
                 progs.getOrPut(pr.channel.lowercase()) { ArrayList() } += Prog(pr.start + shift, pr.stop + shift, pr.title, pr.description)
             }
-        }
+        } }.onFailure { providerError = it }
         val matcher = EpgMatcher(progs.keys, names)
         val out = HashMap<String, List<Prog>>()
         for (ch in c.channels) {
@@ -298,6 +303,21 @@ class Library(private val http: OkHttpClient) {
             val oldest = since(ch.catchupDays)
             progs[key]?.let { out[ch.uid] = it.filter { p -> p.stop >= oldest }.sortedBy { p -> p.start }.distinctBy { p -> p.start } }
         }
+        // The French channels without programmes, or whose programmes stop within hours, from the free French guide.
+        val fill = FrenchFill(System.currentTimeMillis(), out.mapValues { (_, l) -> l.maxOfOrNull { it.stop } ?: 0 })
+        c.channels.forEach { fill.add(it.name, it.group, it.uid) }
+        if (!fill.isEmpty) runCatching {
+            val more = HashMap<String, MutableList<Prog>>()
+            open(com.lumentv.data.sports.FrenchTvGuide.URL, "LumenTV").use { raw ->
+                XmltvParser.parse(xml(raw), onChannel = { ch -> fill.channel(ch.id, ch.names) }) { pr ->
+                    if (pr.stop >= from && pr.start <= to) fill.programme(pr.channel, pr.start, pr.stop) { uid, start ->
+                        more.getOrPut(uid) { ArrayList() } += Prog(start, pr.stop, pr.title, pr.description)
+                    }
+                }
+            }
+            more.forEach { (uid, l) -> out[uid] = (out[uid].orEmpty() + l).sortedBy { it.start }.distinctBy { it.start } }
+        }
+        providerError?.let { if (out.isEmpty()) throw it }
         out
     }
 

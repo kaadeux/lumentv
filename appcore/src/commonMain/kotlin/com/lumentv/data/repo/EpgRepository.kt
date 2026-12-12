@@ -19,7 +19,9 @@ import com.lumentv.data.db.PlaylistType
 import com.lumentv.data.db.PrefKind
 import com.lumentv.data.db.ProgramEntity
 import com.lumentv.data.epg.EpgMatcher
+import com.lumentv.data.epg.FrenchFill
 import com.lumentv.data.epg.XmltvParser
+import com.lumentv.data.sports.FrenchTvGuide
 import com.lumentv.data.xtream.XtreamApi
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -78,7 +80,8 @@ class EpgRepository(
         db.prefs().allOf(p.id, PrefKind.CHANNEL).mapNotNullTo(wantedIds) { it.epgOverride?.lowercase() }
         val wantedNames = db.channels().names(p.id).mapTo(HashSet()) { channelKeyName(it) }
         val now = nowMillis()
-        val maxCatchup = db.channels().inGroup(p.id, null).maxOfOrNull { it.ch.catchupDays } ?: 0
+        val channels = db.channels().inGroup(p.id, null)
+        val maxCatchup = channels.maxOfOrNull { it.ch.catchupDays } ?: 0
         val from = now - maxOf(1, maxCatchup).coerceAtMost(14) * DAY
         val to = now + epgDays().coerceIn(1, 14) * DAY
         val offset = p.epgOffsetMinutes * 60_000L
@@ -110,6 +113,8 @@ class EpgRepository(
                 },
             )
         }
+        runCatching { fillFrench(p.id, channels, from, to, now, epgChannels, programs) }
+            .onFailure { logWarn(TAG, "guide français : ${Redact.text(it.toString())}") } // the provider's alone then
         db.transaction {
             db.epg().deletePrograms(p.id)
             db.epg().deleteChannels(p.id)
@@ -118,8 +123,38 @@ class EpgRepository(
             programs.distinctBy { it.epgKey to it.start }.chunked(1000).forEach { db.epg().insertPrograms(it) }
             db.playlists().update(db.playlists().get(p.id)!!.copy(lastEpgRefresh = nowMillis()))
         }
-        val matched = db.channels().inGroup(p.id, null).count { matcher(p.id).keyFor(it.epgOverride, it.ch.epgId, it.ch.name) != null }
+        val matched = channels.count { matcher(p.id).keyFor(it.epgOverride, it.ch.epgId, it.ch.name, it.ch.groupName) != null }
         return "${programs.size} programmes · $matched chaînes associées"
+    }
+
+    /** The French channels without programmes, or whose programmes stop within hours, from the free French guide. */
+    private fun fillFrench(pid: Long, channels: List<ChannelRow>, from: Long, to: Long, now: Long,
+                           epgChannels: MutableList<EpgChannelEntity>, programs: MutableList<ProgramEntity>) {
+        val ends = HashMap<String, Long>()
+        programs.forEach { if (it.stop > (ends[it.epgKey] ?: 0)) ends[it.epgKey] = it.stop }
+        val names = HashMap<String, String>()
+        epgChannels.forEach { if (it.nameKey !in names) names[it.nameKey] = it.epgKey }
+        val provider = EpgMatcher(epgChannels.mapTo(HashSet()) { it.epgKey }, names)
+        val fill = FrenchFill(now, ends)
+        channels.forEach { c ->
+            fill.add(c.ch.name, c.ch.groupName, provider.keyFor(c.epgOverride, c.ch.epgId, c.ch.name) ?: (FrenchFill.PREFIX + FrenchTvGuide.channelKey(c.ch.name)))
+        }
+        if (fill.isEmpty) return
+        val before = programs.size
+        val added = HashSet<String>()
+        playlists.openSource(FrenchTvGuide.URL, "LumenTV").use { stream ->
+            XmltvParser.parse(newReader(stream), onChannel = { c -> fill.channel(c.id, c.names) }, onProgram = { pr ->
+                if (pr.stop > from && pr.start < to) fill.programme(pr.channel, pr.start, pr.stop) { key, start ->
+                    if (programs.size < MAX_PROGRAMS) {
+                        programs += ProgramEntity(playlistId = pid, epgKey = key, start = start, stop = pr.stop, title = pr.title,
+                            titleNorm = normalize(pr.title), description = pr.description?.take(800))
+                        if (key.startsWith(FrenchFill.PREFIX)) added += key
+                    }
+                }
+            })
+        }
+        added.forEach { epgChannels += EpgChannelEntity(pid, it, it.removePrefix(FrenchFill.PREFIX), it) }
+        logWarn(TAG, "guide français : ${programs.size - before} programmes ajoutés")
     }
 
     suspend fun matcher(playlistId: Long): EpgMatcher {
@@ -133,7 +168,7 @@ class EpgRepository(
 
     fun invalidate(playlistId: Long) { matchers.remove(playlistId); _version.value++ }
 
-    suspend fun keyFor(c: ChannelRow): String? = matcher(c.ch.playlistId).keyFor(c.epgOverride, c.ch.epgId, c.ch.name)
+    suspend fun keyFor(c: ChannelRow): String? = matcher(c.ch.playlistId).keyFor(c.epgOverride, c.ch.epgId, c.ch.name, c.ch.groupName)
 
     suspend fun nowNext(c: ChannelRow, now: Long = nowMillis()): NowNext {
         val key = keyFor(c) ?: return NowNext(null, null)
@@ -153,7 +188,7 @@ class EpgRepository(
         if (rows.isEmpty()) return emptyMap()
         val pid = rows.first().ch.playlistId
         val m = matcher(pid)
-        val keyOf = rows.associate { it.ch.id to m.keyFor(it.epgOverride, it.ch.epgId, it.ch.name) }
+        val keyOf = rows.associate { it.ch.id to m.keyFor(it.epgOverride, it.ch.epgId, it.ch.name, it.ch.groupName) }
         val keys = keyOf.values.filterNotNull().distinct()
         if (keys.isEmpty()) return emptyMap()
         val byKey = keys.chunked(400).flatMap { db.epg().programsFor(pid, it, from, to) }.groupBy { it.epgKey }
