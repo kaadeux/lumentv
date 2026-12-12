@@ -34,7 +34,9 @@ class FixturesTest {
     }
 
     @Test fun frenchGuideNamesAndChannels() {
-        val l = Listing("DAZN 1", game.start, normalize("Le Havre / Paris-SG"))
+        val l = Listing("Ligue 1+", game.start, normalize("Le Havre / Paris-SG"))
+        // The guide's DAZN 1 is Belgium's: never the list's "FR| DAZN 1".
+        assertEquals(listOf(l), FrenchTvGuide.broadcasts(game, listOf(Listing("DAZN 1", game.start, l.title), l)))
         assertTrue(FrenchTvGuide.broadcast(game, listOf(l)) != null)
         assertTrue(FrenchTvGuide.channelKey("CANAL+ SPORT360 FHD") == FrenchTvGuide.channelKey("Canal+ Sport 360"))
         assertFalse(FrenchTvGuide.channelKey("CANAL+ SPORT+") == FrenchTvGuide.channelKey("Canal+ Sport"))

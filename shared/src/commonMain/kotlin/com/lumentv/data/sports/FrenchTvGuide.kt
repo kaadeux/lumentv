@@ -96,8 +96,14 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
         const val URL = "https://xmltvfr.fr/xmltv/xmltv_fr.xml.gz"
         /** A copy younger than this is used as is; older ones are refreshed. */
         private const val MAX_AGE = 12 * 3_600_000L
-        private val sportsChannel = Regex("(?i)canal\\+|bein|ligue 1|rmc sport|eurosport|dazn|^france [2-5]$|^tf1$|^m6$|^w9$|tmc|tfx|l.equipe|" +
+        private val sportsChannel = Regex("(?i)canal\\+|bein|ligue 1|rmc sport|eurosport|^france [2-5]$|^tf1$|^m6$|^w9$|tmc|tfx|l.equipe|" +
             "infosport|sport en france|prime video|amazon|rugby")
+
+        /**
+         * The guide's "DAZN 1" is Belgium's (formerly Eleven: the Pro League, the Liga, the Ligue 1 there), not the list's
+         * "FR| DAZN 1": PSG - Paris FC was offered on a channel showing something else. Also in the copies kept on disk.
+         */
+        private fun belgian(channel: String) = channel.startsWith("DAZN", ignoreCase = true)
 
         /**
          * The first broadcast naming both teams of [f], within about a day of the official kick-off (the official time
@@ -113,7 +119,7 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
          */
         fun broadcasts(f: Fixture, listings: List<Listing>): List<Listing> {
             if (f.home == null || f.away == null) return emptyList()
-            val named = listings.filter { it.start in (f.start - 30 * 3_600_000L)..(f.start + 30 * 3_600_000L) }
+            val named = listings.filter { !belgian(it.channel) && it.start in (f.start - 30 * 3_600_000L)..(f.start + 30 * 3_600_000L) }
                 .filter { l -> val t = " ${l.title} "; listOf(f.home, f.away).all { team -> team.aliases.any { a -> t.contains(" $a ") || (a.length >= 6 && t.contains(a)) } } }
             val live = named.filter { it.start in (f.start - 60 * 60_000L)..(f.start + 45 * 60_000L) }
             return if (live.isNotEmpty()) live.sortedBy { kotlin.math.abs(it.start - f.start) }
