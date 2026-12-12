@@ -63,6 +63,8 @@ import com.lumentv.core.Featured
 import com.lumentv.core.nowMillis
 import com.lumentv.data.db.ChannelRow
 import com.lumentv.data.db.HistoryEntity
+import com.lumentv.data.db.HistoryKind
+import com.lumentv.core.Resume
 import com.lumentv.data.db.MovieRow
 import com.lumentv.data.db.PlaylistEntity
 import com.lumentv.data.db.PlaylistType
@@ -335,22 +337,64 @@ private const val RECENT = "Ajoutés récemment"
 internal fun <T> oneEach(list: List<T>, name: (T) -> String, category: (T) -> String): List<T> =
     list.filter { !Featured.foreign(name(it), category(it)) }.distinctBy { Featured.baseTitle(name(it)) }
 
-/** "Reprendre la lecture": films and episodes started and not finished. */
+/** A poster of "Reprendre la lecture": where to go on from [h], and the line under the title ("S1 E1", "Suivant : S1 E4"). */
+private class ToResume(val h: HistoryEntity, val image: String?, val title: String, val line: String?, val progress: Float?)
+
+/** The last rows computed: there at once when the home comes back. */
+private val resumeMemo = HashMap<String, List<ToResume>>()
+
+/**
+ * "Reprendre la lecture", with the TV's and the PC's rules (Resume): films started and not finished; series at the
+ * episode left halfway, or at the next one when the last was seen to the end. One poster per title, whichever the
+ * copies watched (French, 4K…).
+ */
 @Composable
 internal fun ResumeRow(core: AppCore, p: PlaylistEntity, kind: String, onOpen: (HistoryEntity) -> Unit) {
-    val history by core.library.observeHistory(200).collectAsState(emptyList())
-    val items = history.filter { it.playlistId == p.id && it.kind == kind && it.durationMs > 0 && it.positionMs < it.durationMs * 0.95 && it.positionMs > 60_000 }
-        // One poster per title, whichever the copies watched (French, 4K…).
-        .let { l -> com.lumentv.core.Resume.groupCopies(l.distinctBy { it.parentUid ?: it.uid }, { it.title }).map { it[0] } }.take(20)
+    val history by core.library.observeHistory(600).collectAsState(null)
+    val key = "$kind:${p.id}"
+    val items by produceState(resumeMemo[key].orEmpty(), history, p.id) {
+        val mine = history?.filter { it.playlistId == p.id && it.kind == kind } ?: return@produceState
+        value = withContext(Dispatchers.Default) { if (kind == HistoryKind.MOVIE) moviesToResume(mine) else seriesToResume(core, p, mine) }
+        resumeMemo[key] = value
+    }
     if (items.isEmpty()) return
     Text("Reprendre la lecture", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
     LazyRow(state = rememberList("resume:$kind"), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(items) { h ->
-            Box(Modifier.width(110.dp)) {
-                Poster(h.image, Featured.shortTitle(h.title) + (h.subtitle?.substringBefore(" · ")?.let { " · $it" } ?: ""), h.positionMs.toFloat() / h.durationMs) { onOpen(h) }
-            }
+        items(items) { r ->
+            Box(Modifier.width(110.dp)) { Poster(r.image, r.title + (r.line?.let { " · $it" } ?: ""), r.progress) { onOpen(r.h) } }
         }
     }
+}
+
+private fun moviesToResume(history: List<HistoryEntity>): List<ToResume> =
+    Resume.movies(history, { it.title }, { it.positionMs }, { it.durationMs })
+        .map { it[0] }.map { h -> ToResume(h, h.image, Featured.shortTitle(h.title), null, h.positionMs.toFloat() / h.durationMs.coerceAtLeast(1)) }
+
+private suspend fun seriesToResume(core: AppCore, p: PlaylistEntity, history: List<HistoryEntity>): List<ToResume> {
+    val bySeries = history.filter { it.parentUid != null }.groupBy { it.parentUid!! }
+    val known = bySeries.keys.associateWith { core.library.seriesByUid(p.id, it)?.s }
+    return Resume.groupCopies(bySeries.keys.toList(), { known[it]?.name ?: bySeries.getValue(it)[0].title }, { known[it]?.year }, { known[it]?.tmdb })
+        .map { copies -> Resume.furthest(copies.flatMap { bySeries.getValue(it) }, { it.subtitle }, { it.watchedAt }) }
+        .mapNotNull { h ->
+            val s = known[h.parentUid]
+            val title = Featured.shortTitle(s?.name ?: h.title)
+            val image = s?.cover ?: h.image
+            if (!Resume.watched(h.positionMs, h.durationMs))
+                return@mapNotNull ToResume(h, image, title, h.subtitle?.substringBefore(" · "), if (h.durationMs > 0) h.positionMs.toFloat() / h.durationMs else null)
+            var eps = core.library.storedEpisodes(p.id, h.parentUid!!)
+            var i = eps.indexOfFirst { it.uid == h.uid }
+            // Watched on another device, or an older list here: the provider is asked.
+            if (i < 0 && s != null && p.type == PlaylistType.XTREAM) {
+                runCatching { eps = core.playlists.loadXtreamEpisodes(p, s.uid, s.seriesId) }
+                i = eps.indexOfFirst { it.uid == h.uid }
+            }
+            when {
+                i < 0 -> ToResume(h, image, title, "Continuer", null)
+                // Its last episode was seen: the series is done.
+                i + 1 >= eps.size -> null
+                else -> ToResume(h, image, title, "Suivant : S${eps[i + 1].season} E${eps[i + 1].episode}", null)
+            }
+        }.take(Resume.LIMIT)
 }
 
 @Composable

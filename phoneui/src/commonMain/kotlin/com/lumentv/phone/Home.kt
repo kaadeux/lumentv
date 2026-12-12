@@ -81,6 +81,17 @@ private object HomeCache {
 private class Hero(val key: String, val title: String, val series: Boolean, val tmdb: String?, val year: Int?,
                    val image: String?, val meta: String?, val play: (() -> Unit)?, val open: () -> Unit)
 
+/**
+ * The titles of the banner, the Android phone's: those TMDB puts forward, else the first row. Not "Nouveaux épisodes
+ * de vos séries", often a single title.
+ */
+private fun <T> bannerOf(shelves: List<Shelf<T>>?): List<T> {
+    val all = shelves.orEmpty()
+    val row = listOf("Recommandé pour vous", "Tendances du moment").firstNotNullOfOrNull { t -> all.firstOrNull { it.title == t } }
+        ?: all.firstOrNull { it.title != com.lumentv.data.discover.DiscoverEngine.NEW_EPISODES } ?: all.firstOrNull()
+    return row?.items.orEmpty().take(6)
+}
+
 // ---- Films and Séries homes: banner, resume, TMDB rows (as on the TV and the phone) -----------------------------
 
 @Composable
@@ -104,7 +115,7 @@ internal fun MoviesHome(core: AppCore, p: PlaylistEntity, player: VideoPlayer, o
         HomeCache.done += key
     }
     val scope = rememberCoroutineScope()
-    val heroes = shelves?.firstOrNull()?.items.orEmpty().take(6).map { m ->
+    val heroes = bannerOf(shelves).map { m ->
         Hero("mv:" + m.m.id, Featured.shortTitle(m.m.name), false, null, Featured.yearOf(m.m.year, m.m.name), m.m.poster,
             Featured.posterLine(m.m.year, m.m.rating, m.m.name), play = { playMovie(core, player, scope, m) }) { open(Route.Movie(m)) }
     }
@@ -133,7 +144,7 @@ internal fun SeriesHome(core: AppCore, p: PlaylistEntity, player: VideoPlayer, o
     }
     val scope = rememberCoroutineScope()
     val badges = remember(shelves) { shelves.orEmpty().flatMap { it.badges.entries }.associate { it.key to it.value } }
-    val heroes = shelves?.firstOrNull()?.items.orEmpty().take(6).map { s ->
+    val heroes = bannerOf(shelves).map { s ->
         Hero("se:" + s.s.id, Featured.shortTitle(s.s.name), true, s.s.tmdb, Featured.yearOf(s.s.year, s.s.name), s.s.backdrop ?: s.s.cover,
             Featured.posterLine(s.s.year, s.s.rating, null), play = null) { open(Route.Series(s)) }
     }
