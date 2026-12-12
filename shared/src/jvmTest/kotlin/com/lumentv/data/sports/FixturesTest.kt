@@ -47,6 +47,9 @@ class FixturesTest {
         assertFalse(FrenchTvGuide.frenchOrPlain("UK: LIGUE 1 PPV | MATCH 4"))
         assertEquals(listOf("FR| LIGUE 1+ 1 HD · France sport vip raw", "FR| LIGUE 1+ 1 HD · World live sports", "FR| LIGUE1 + 1"), FrenchTvGuide.labels(listOf(
             "FR| LIGUE 1+ 1 HD" to "FR| FRANCE SPORT VIP ᴿᴬᵂ", "FR| LIGUE 1+ 1 HD" to "WORLD LIVE SPORTS", "FR| LIGUE1 + 1" to "FR| LIGUE 1+")))
+        assertTrue(FrenchTvGuide.french("4K | CANAL+ FOOT ", "4K UHD"))
+        assertTrue(FrenchTvGuide.french("FR: CANAL+ FOOT ᴿᴬᵂ", "8K| SPORT ON AIR ⁸ᴷ"))
+        assertFalse(FrenchTvGuide.french("PL: CANAL+ SPORT ᴿᴬᵂ", "8K| SPORT ON AIR ⁸ᴷ"))
         // Another provider's names: the main Ligue 1+ numbered 1, "SP|" for sport in a French group.
         assertEquals(FrenchTvGuide.channelKey("Ligue 1+"), FrenchTvGuide.channelKey("FR| LIGUE 1+ 1 HD"))
         assertEquals(FrenchTvGuide.channelKey("Ligue 1+ 4"), FrenchTvGuide.channelKey("FR| LIGUE1 + 4"))

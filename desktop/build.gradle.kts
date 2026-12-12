@@ -10,7 +10,7 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.9.35"
+val appVersion = "1.9.36"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17

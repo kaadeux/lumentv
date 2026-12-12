@@ -182,6 +182,7 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
             return prefix in plainPrefixes || prefix == "SP" && countryPrefix.find(group)?.groupValues?.get(1).equals("FR", true)
         }
 
-        private val plainPrefixes = setOf("FR", "VIP")
+        /** "4K | CANAL+ FOOT", "8K| SPORT ON AIR": a quality, no country. */
+        private val plainPrefixes = setOf("FR", "VIP", "4K", "8K")
     }
 }
