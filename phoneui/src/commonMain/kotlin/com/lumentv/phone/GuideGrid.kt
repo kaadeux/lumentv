@@ -161,11 +161,8 @@ private fun GuideRow(core: AppCore, row: ChannelRow, windowStart: Long, windowEn
         value = runCatching { core.epg.programs(row, windowStart, windowEnd) }.getOrDefault(emptyList())
     }
     Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(LOGO_COL.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(Palette.Panel).clickable(onClick = onChannel),
-            contentAlignment = Alignment.Center) {
-            Text(row.ch.name.take(3), color = Palette.TextDim, fontSize = 11.sp)
-            AsyncImage(row.ch.logo, row.ch.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
-        }
+        ChannelLogo(row.ch.logo, row.ch.name, Modifier.width(LOGO_COL.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp)).clickable(onClick = onChannel),
+            corner = 8.dp, padding = 8.dp, plate = Palette.Panel)
         Spacer(Modifier.width(4.dp))
         val list = programs.orEmpty()
         if (list.isEmpty()) Cell(null, WINDOW_MIN * dpPerMin, row) {}

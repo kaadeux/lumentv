@@ -25,6 +25,14 @@ fun channelKeyName(name: String): String {
         .ifBlank { normalize(name) }
 }
 
+/** What stands for a channel without its logo: "FR| FRANCE 2 HD" -> "F2", "FR| ARTE" -> "ARTE", "FR| PARIS PREMIERE" -> "PP". */
+fun logoLetters(name: String): String {
+    val words = channelKeyName(name).split(' ').filter { it.isNotEmpty() }
+    if (words.isEmpty()) return "?"
+    if (words.size == 1) return words[0].take(4).uppercase()
+    return words.take(3).joinToString("") { w -> if (w[0].isDigit()) w.take(2) else w.take(1) }.uppercase()
+}
+
 private val countryPrefix = Regex("^\\s*[A-Za-z]{2,3}\\s*[|:]\\s*")
 private val qualityTags = setOf("hd", "fhd", "uhd", "sd", "4k", "hevc", "h265", "h264", "1080p", "720p", "hq", "lq", "backup", "vip", "raw")
 

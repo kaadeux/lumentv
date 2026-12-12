@@ -534,9 +534,7 @@ private fun ChannelCard(core: AppCore, c: ChannelRow, onClick: () -> Unit, onMor
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Panel).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(c.ch.number.toString(), fontSize = 14.sp, color = Palette.Text, modifier = Modifier.width(34.dp))
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(Palette.PanelHigh), contentAlignment = Alignment.Center) {
-            AsyncImage(c.ch.logo, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(4.dp))
-        }
+        ChannelLogo(c.ch.logo, c.ch.name, Modifier.size(48.dp), corner = 10.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(c.ch.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

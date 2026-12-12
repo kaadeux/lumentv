@@ -157,7 +157,7 @@ internal fun GuideGrid(channels: List<Ch>, guide: Map<String, List<Prog>>, windo
                     Row(Modifier.fillMaxWidth().height(56.dp)) {
                         Row(Modifier.width(CHANNEL_COL.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(Pal.panel).clickable { onChannel(ch) }.padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AsyncImage(ch.logo, null, Modifier.size(38.dp).clip(RoundedCornerShape(6.dp)).background(Pal.panelHigh), contentScale = ContentScale.Fit)
+                            ChannelLogo(ch, 38.dp)
                             Text(ch.name, color = Pal.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.width(6.dp))

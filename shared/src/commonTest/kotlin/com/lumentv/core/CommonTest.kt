@@ -45,4 +45,11 @@ class CommonTest {
         assertTrue(Featured.foreign("AR | The Greatest", "Séries SUB-AR"))
         assertEquals("Les Misérables", Featured.searchTitle("Les Misérables - 2012"))
     }
+
+    @Test fun lettersInPlaceOfALogo() {
+        assertEquals("F2", logoLetters("FR| FRANCE 2 HD"))
+        assertEquals("ARTE", logoLetters("FR| ARTE HD \u1D3F\u1D2C\u1D42"))
+        assertEquals("PP", logoLetters("FR| PARIS PREMIERE"))
+        assertEquals("?", logoLetters(""))
+    }
 }

@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Combine
 import KSPlayer
 import MediaPlayer
@@ -104,6 +105,14 @@ struct PlayerScreen: View {
     @State private var notice: String?
     /// The recap / intro / credits being played, to skip.
     @State private var skip: PlaySkip?
+    /// An AirPlay device is chosen. The picture then goes there through [cast], or by Apple's player alone (onTV).
+    @State private var airplay = false
+    @State private var onTV = false
+    @StateObject private var cast = TvCast()
+    /// This stream was refused by the device: the sound alone goes there, until another choice.
+    @State private var castRefused = false
+    /// Back from the television: where the iPhone goes on, in seconds.
+    @State private var resumeAt: TimeInterval?
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var options: KSOptions {
@@ -113,7 +122,8 @@ struct PlayerScreen: View {
         o.autoSelectEmbedSubtitle = false
         o.userAgent = request.userAgent ?? "Lumen TV"
         if let referer = request.referer { o.appendHeader(["Referer": referer]) }
-        if request.startMs > 0 { o.startPlayTime = TimeInterval(request.startMs) / 1000 }
+        let start = resumeAt ?? TimeInterval(request.startMs) / 1000
+        if start > 0 { o.startPlayTime = start }
         // Setting "Mémoire tampon stable": starts a little later, stops less on a weak connection.
         o.preferredForwardBufferDuration = request.stableBuffer ? (request.live ? 8 : 12) : (request.live ? 3 : 5)
         // Live: a minute kept, so a pause picks up where it stopped.
@@ -124,15 +134,20 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            video.ignoresSafeArea()
+            if cast.active { CastPicture(cast: cast).ignoresSafeArea() } else { video.ignoresSafeArea() }
             SystemVolume.Host().frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false)
-            subtitles
+            if !cast.active { subtitles }
             // Taps on the picture (the video view itself is UIKit and would keep them).
             Color.clear.contentShape(Rectangle()).ignoresSafeArea()
                 .onTapGesture { menuOpen = false; withAnimation(.easeInOut(duration: 0.2)) { controls.toggle() }; if controls { scheduleHide() } }
-            if loading && !failed { ProgressView().tint(Lumen.accent).scaleEffect(1.6).allowsHitTesting(false) }
+            if (cast.active ? cast.loading : loading) && !failed { ProgressView().tint(Lumen.accent).scaleEffect(1.6).allowsHitTesting(false) }
             if failed { message("Lecture impossible", why ?? "Vérification de la connexion…") }
             if controls { overlay.transition(.opacity) }
+            if cast.active || onTV {
+                Label(onTV || cast.onTV ? "Lecture sur " + (TvCast.device?.portName ?? "le téléviseur")
+                    : cast.phase == .closing ? "Retour sur l'iPhone…" : "Préparation d'AirPlay…", systemImage: "airplayvideo")
+                    .font(.headline).foregroundColor(Lumen.dim).offset(y: 84).allowsHitTesting(false)
+            }
             if let s = skip { skipButton(s) }
             if let n = notice {
                 VStack {
@@ -154,11 +169,13 @@ struct PlayerScreen: View {
         }
         // The side buttons move the pill too.
         .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)) { v in volume = Double(v) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in routeChanged() }
+        .onReceive(cast.events) { event in castEvent(event) }
         .statusBarHidden(!controls)
         .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
-        .onAppear { scheduleHide() }
-        .onDisappear { UIScreen.main.brightness = CGFloat(brightness) }
+        .onAppear { scheduleHide(); routeChanged() }
+        .onDisappear { cast.quit(); UIScreen.main.brightness = CGFloat(brightness) }
     }
 
     // ---- The picture ---------------------------------------------------------------------------------------------
@@ -166,6 +183,8 @@ struct PlayerScreen: View {
     private var video: some View {
         KSVideoPlayer(coordinator: player, url: url, options: options)
             .onStateChanged { layer, state in
+                // Stopped for the television: what it still reports no longer counts.
+                if cast.active { return }
                 playing = state.isPlaying
                 loading = state == .preparing || state == .buffering || state == .initialized
                 if state == .readyToPlay { layer.player.contentMode = fit.mode; pickSubtitles() }
@@ -175,7 +194,11 @@ struct PlayerScreen: View {
                     if request.live && behind > 0 { goLive(); return }
                     if request.live && variant < request.variants.count { stepDown() } else { failed = true; controls = true }
                 }
-                if state == .bufferFinished { played = true; bufferingSince = nil; scheduleHide() }
+                if state == .bufferFinished {
+                    played = true; bufferingSince = nil; scheduleHide()
+                    // The television was already chosen (next episode): after the subtitles' own choice.
+                    if airplay { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { sendToTv() } }
+                }
                 if state == .buffering, played, request.live {
                     let now = Date()
                     bufferingSince = now
@@ -184,6 +207,7 @@ struct PlayerScreen: View {
                 }
             }
             .onFinish { _, error in
+                if cast.active { return }
                 if error == nil, !request.live { close(finished: true, step: request.hasNext && request.autoNext ? .next : .none) }
                 else if error != nil, !plainAgain() { failed = true; controls = true }
             }
@@ -229,6 +253,7 @@ struct PlayerScreen: View {
             }
             Spacer()
             HStack(spacing: 22) {
+                AirPlayButton().frame(width: 26, height: 30)
                 Button { player.playerLayer?.isPipActive.toggle() } label: { Image(systemName: "pip.enter") }
                 subtitleMenu
                 settingsMenu
@@ -242,7 +267,10 @@ struct PlayerScreen: View {
     /// Live: pause (the stream keeps coming in for a minute), then play on from there.
     private var livePause: some View {
         Button {
-            if let since = pausedAt {
+            if cast.active {
+                cast.toggle()
+                scheduleHide()
+            } else if let since = pausedAt {
                 pausedAt = nil
                 behind += Date().timeIntervalSince(since)
                 // Past what is kept: straight back to live.
@@ -255,7 +283,7 @@ struct PlayerScreen: View {
                 hide?.cancel()
             }
         } label: {
-            Image(systemName: pausedAt != nil ? "play.fill" : "pause.fill").font(.system(size: 34, weight: .bold))
+            Image(systemName: (cast.active ? cast.paused : pausedAt != nil) ? "play.fill" : "pause.fill").font(.system(size: 34, weight: .bold))
                 .frame(width: 76, height: 76).background(Lumen.accent, in: Circle())
         }
         .foregroundColor(.white)
@@ -280,15 +308,15 @@ struct PlayerScreen: View {
 
     private var centerButtons: some View {
         HStack(spacing: 56) {
-            Button { player.skip(interval: -15); scheduleHide() } label: { Image(systemName: "gobackward.15").font(.system(size: 36, weight: .medium)) }
+            Button { jump(-15); scheduleHide() } label: { Image(systemName: "gobackward.15").font(.system(size: 36, weight: .medium)) }
             Button {
-                if playing { player.playerLayer?.pause() } else { player.playerLayer?.play() }
+                if cast.active { cast.toggle() } else if playing { player.playerLayer?.pause() } else { player.playerLayer?.play() }
                 scheduleHide()
             } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 34, weight: .bold))
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill").font(.system(size: 34, weight: .bold))
                     .frame(width: 76, height: 76).background(Lumen.accent, in: Circle())
             }
-            Button { player.skip(interval: 15); scheduleHide() } label: { Image(systemName: "goforward.15").font(.system(size: 36, weight: .medium)) }
+            Button { jump(15); scheduleHide() } label: { Image(systemName: "goforward.15").font(.system(size: 36, weight: .medium)) }
         }
         .foregroundColor(.white)
     }
@@ -319,7 +347,7 @@ struct PlayerScreen: View {
                         }
                     }
                     TimeBar(model: player.timemodel, scrubbing: $scrubbing) { seconds in
-                        player.seek(time: seconds); scheduleHide()
+                        goTo(seconds); scheduleHide()
                     }
                 }
             }
@@ -328,9 +356,14 @@ struct PlayerScreen: View {
 
     private var subtitleMenu: some View {
         Menu {
-            Button { player.subtitleModel.selectedSubtitleInfo = nil } label: { Label("Désactivés", systemImage: player.subtitleModel.selectedSubtitleInfo == nil ? "checkmark" : "") }
+            Button { if cast.active { cast.select(subtitle: nil) } else { player.subtitleModel.selectedSubtitleInfo = nil } } label: {
+                Label("Désactivés", systemImage: (cast.active ? cast.subtitle == nil : player.subtitleModel.selectedSubtitleInfo == nil) ? "checkmark" : "")
+            }
                 .onAppear(perform: menuShown).onDisappear(perform: menuGone)
-            ForEach(player.subtitleModel.subtitleInfos, id: \.subtitleID) { info in
+            ForEach(castSubtitles) { t in
+                Button { cast.select(subtitle: t.id) } label: { Label(t.title, systemImage: cast.subtitle == t.id ? "checkmark" : "") }
+            }
+            ForEach(cast.active ? [] : player.subtitleModel.subtitleInfos, id: \.subtitleID) { info in
                 Button { player.subtitleModel.selectedSubtitleInfo = info } label: {
                     Label(info.name, systemImage: player.subtitleModel.selectedSubtitleInfo?.subtitleID == info.subtitleID ? "checkmark" : "")
                 }
@@ -338,6 +371,9 @@ struct PlayerScreen: View {
         } label: { Image(systemName: "captions.bubble") }
         .simultaneousGesture(TapGesture().onEnded { menuShown() })
     }
+
+    /// The film's subtitles a television can show (text ones), while it plays there.
+    private var castSubtitles: [TrackMenuOption] { cast.active ? cast.tracks?.subtitles ?? [] : [] }
 
     private var settingsMenu: some View {
         Menu {
@@ -347,14 +383,21 @@ struct PlayerScreen: View {
                 }
             }
             .onAppear(perform: menuShown).onDisappear(perform: menuGone)
-            if let tracks = player.playerLayer?.player.tracks(mediaType: .audio), tracks.count > 1 {
+            if cast.active, let tracks = cast.tracks?.audio, tracks.count > 1 {
+                Section("Langue") {
+                    ForEach(tracks) { t in
+                        Button { cast.select(audio: t.id) } label: { Label(t.title, systemImage: cast.audio == t.id ? "checkmark" : "") }
+                    }
+                }
+            }
+            if !cast.active, let tracks = player.playerLayer?.player.tracks(mediaType: .audio), tracks.count > 1 {
                 Section("Langue") {
                     ForEach(tracks, id: \.trackID) { t in
                         Button { player.playerLayer?.player.select(track: t) } label: { Label(t.description, systemImage: t.isEnabled ? "checkmark" : "") }
                     }
                 }
             }
-            if !request.live {
+            if !request.live && !cast.active {
                 Section("Vitesse") {
                     ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
                         Button { player.playbackRate = Float(r) } label: {
@@ -383,7 +426,7 @@ struct PlayerScreen: View {
     /// The controls go away 4 s after the last touch while the film plays; not while a menu is open (it went with them).
     private func scheduleHide() {
         hide?.cancel()
-        let work = DispatchWorkItem { if playing && scrubbing == nil && pausedAt == nil && !menuOpen { withAnimation(.easeInOut(duration: 0.3)) { controls = false } } }
+        let work = DispatchWorkItem { if isPlaying && scrubbing == nil && pausedAt == nil && !menuOpen { withAnimation(.easeInOut(duration: 0.3)) { controls = false } } }
         hide = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
     }
@@ -392,7 +435,7 @@ struct PlayerScreen: View {
     /// of the language chosen in the settings.
     private func pickSubtitles() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            guard player.subtitleModel.selectedSubtitleInfo == nil else { return }
+            guard !cast.active, player.subtitleModel.selectedSubtitleInfo == nil else { return }
             let infos = player.subtitleModel.subtitleInfos
             let full = request.subtitlesOn
             let lang = full ? request.subtitleLang : request.audioLang
@@ -406,9 +449,88 @@ struct PlayerScreen: View {
     /// Once a second: a stall longer than 6 s steps a live channel down; the skip button follows the episode.
     private func tick() {
         if let since = bufferingSince, request.live, Date().timeIntervalSince(since) > 6 { stepDown() }
+        if cast.active {
+            cast.tick()
+            showCastTime()
+        }
+        let external = airplay && !cast.active && (player.playerLayer?.player.isExternalPlaybackActive ?? false)
+        if external != onTV { onTV = external }
         let ms = Int64(player.timemodel.currentTime) * 1000
         let current = request.skips.first { $0.startMs <= ms && ms < $0.endMs - 1000 }
         if current?.label != skip?.label || current?.startMs != skip?.startMs { skip = current }
+    }
+
+    // ---- AirPlay -------------------------------------------------------------------------------------------------
+
+    private var isPlaying: Bool { cast.active ? cast.phase == .playing && !cast.paused : playing }
+
+    private func jump(_ seconds: Int) {
+        if cast.active { cast.skip(TimeInterval(seconds)); showCastTime() } else { player.skip(interval: seconds) }
+    }
+
+    private func goTo(_ seconds: TimeInterval) {
+        if cast.active { cast.seek(to: seconds); showCastTime() } else { player.seek(time: seconds) }
+    }
+
+    private func showCastTime() {
+        guard !request.live else { return }
+        player.timemodel.currentTime = Int(cast.position)
+        if cast.duration > 0 { player.timemodel.totalTime = Int(cast.duration) }
+    }
+
+    /// AirPlay chosen or left.
+    private func routeChanged() {
+        let on = TvCast.device != nil
+        if cast.active { cast.routeChanged() }
+        guard on != airplay else { return }
+        airplay = on
+        castRefused = false
+        if on { sendToTv() } else { onTV = false }
+    }
+
+    /// Once the film plays here and a television is chosen: the film goes there. What Apple's player reads (MP4, HLS)
+    /// goes by itself; the rest (MKV, TS: nearly everything) is converted on the way.
+    private func sendToTv() {
+        guard airplay, !castRefused, !cast.active, !failed, !closed, !TvCast.isSpeaker,
+              let layer = player.playerLayer, layer.player.isReadyToPlay, !(layer.player is KSAVPlayer) else { return }
+        let total = layer.player.duration
+        let audio = layer.player.tracks(mediaType: .audio).first { $0.isEnabled }.map { Int($0.trackID) }
+        let embedded = player.subtitleModel.selectedSubtitleInfo as? FFmpegAssetTrack
+        let source = TvCast.Source(
+            url: url, live: request.live, userAgent: request.userAgent ?? "Lumen TV", title: request.title,
+            start: request.live ? 0 : max(0, layer.player.currentPlaybackTime),
+            duration: !request.live && total.isFinite ? total : 0, audio: audio,
+            subtitle: embedded.flatMap { $0.isImageSubtitle ? nil : Int($0.trackID) })
+        if let reason = cast.start(source) {
+            castRefused = true
+            say(reason)
+            return
+        }
+        bufferingSince = nil
+        stalls = []
+        pausedAt = nil
+        behind = 0
+        // Let go of before the player stops: KSPlayer still reads the track it names.
+        player.subtitleModel.selectedSubtitleInfo = nil
+        // The provider counts one connection: closed here before the conversion opens its own.
+        layer.stop()
+    }
+
+    private func castEvent(_ event: TvCast.Event) {
+        switch event {
+        case .ended:
+            close(finished: true, step: request.hasNext && request.autoNext ? .next : .none)
+        case let .stopped(at, reason):
+            if !request.live { resumeAt = at }
+            played = false
+            loading = true
+            if let reason { castRefused = true; say(reason) }
+        }
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if notice == text { notice = nil } }
     }
 
     /// The server took the API over HTTPS but not this stream: its plain HTTP address, once.
@@ -441,7 +563,7 @@ struct PlayerScreen: View {
                 Button {
                     skip = nil
                     if s.toNext && request.hasNext { close(finished: true, step: .next) }
-                    else { player.seek(time: TimeInterval(s.endMs) / 1000) }
+                    else { goTo(TimeInterval(s.endMs) / 1000) }
                 } label: {
                     Text(s.label + "  ›").font(.subheadline.weight(.bold)).foregroundColor(.black)
                         .padding(.horizontal, 18).padding(.vertical, 11).background(Color.white, in: Capsule())
@@ -455,7 +577,13 @@ struct PlayerScreen: View {
         guard !closed else { return }
         closed = true
         var position: Int64 = 0, duration: Int64 = 0
-        if !request.live, let p = player.playerLayer?.player, p.duration.isFinite, p.duration > 0 {
+        if cast.active {
+            if !request.live, cast.duration > 0 {
+                duration = Int64(cast.duration * 1000)
+                position = finished ? duration : Int64(max(0, cast.position) * 1000)
+            }
+            cast.quit()
+        } else if !request.live, let p = player.playerLayer?.player, p.duration.isFinite, p.duration > 0 {
             duration = Int64(p.duration * 1000)
             position = finished ? duration : Int64(max(0, p.currentPlaybackTime) * 1000)
         }
@@ -546,6 +674,19 @@ private struct SubtitleText: View {
         }
         .padding(.horizontal, 40).padding(.bottom, 28)
     }
+}
+
+/// iOS's own AirPlay button: the list of televisions and speakers around.
+private struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context _: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.prioritizesVideoDevices = true
+        v.tintColor = UIColor(Lumen.text)
+        v.activeTintColor = UIColor(Lumen.accent)
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_: AVRoutePickerView, context _: Context) {}
 }
 
 /// A round glass button (close).

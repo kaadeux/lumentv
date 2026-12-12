@@ -105,9 +105,7 @@ private fun Entry(icon: String, title: String, subtitle: String, onClick: () -> 
 internal fun ChannelLine(core: AppCore, c: ChannelRow, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
     val now by produceState<ProgramEntity?>(null, c.ch.id) { value = runCatching { core.epg.nowNext(c).now }.getOrNull() }
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Palette.PanelHigh), contentAlignment = Alignment.Center) {
-            AsyncImage(c.ch.logo, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(4.dp))
-        }
+        ChannelLogo(c.ch.logo, c.ch.name, Modifier.size(48.dp), corner = 8.dp)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(c.ch.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             now?.let { n ->

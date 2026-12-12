@@ -256,14 +256,12 @@ fun Loading(text: String = "Chargement…", modifier: Modifier = Modifier) {
 
 @Composable
 fun Logo(url: String?, name: String, modifier: Modifier = Modifier, size: Dp = 44.dp) {
-    Box(
-        modifier.size(size).clip(RoundedCornerShape(8.dp)).background(Palette.PanelHigh),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(initials(name), color = Palette.TextDim, fontSize = (size.value / 3).sp, fontWeight = FontWeight.Bold)
-        if (!url.isNullOrBlank()) {
-            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(4.dp))
-        }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Not a hardware bitmap: LogoPlate reads the picture, to give a black logo a light plate.
+    val request = androidx.compose.runtime.remember(url) { coil.request.ImageRequest.Builder(context).data(url).allowHardware(false).build() }
+    com.lumentv.ui.kit.LogoPlate(url, RoundedCornerShape(8.dp), Palette.PanelHigh, 4.dp, modifier.size(size),
+        fallback = { Text(com.lumentv.core.logoLetters(name), color = Palette.TextDim, fontSize = (size.value / 3.4f).sp, fontWeight = FontWeight.Bold, maxLines = 1) }) { m, loaded ->
+        AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Fit, modifier = m, onSuccess = { loaded(it.painter) })
     }
 }
 
@@ -351,5 +349,3 @@ fun Scrim(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Uni
     Box(modifier.fillMaxSize().background(Palette.Scrim), content = content)
 }
 
-fun initials(name: String): String =
-    name.split(' ', '-', '|', ':').filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }

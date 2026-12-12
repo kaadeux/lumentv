@@ -11,6 +11,10 @@ packages:
     # needing Xcode 26). Depends on FFmpegKit 6.x.
     url: https://github.com/kingslay/KSPlayer.git
     revision: 92c18fae716f63a080541c4bcc77247ade181426
+  FFmpegKit:
+    # KSPlayer's own FFmpeg, used directly by the AirPlay converter (Sources/AirPlay).
+    url: https://github.com/kingslay/FFmpegKit.git
+    exactVersion: 6.1.4
 targets:
   LumenTV:
     type: application
@@ -19,6 +23,14 @@ targets:
     sources: [Sources, Resources]
     dependencies:
       - package: KSPlayer
+      - package: FFmpegKit
+        product: Libavformat
+      - package: FFmpegKit
+        product: Libavcodec
+      - package: FFmpegKit
+        product: Libavutil
+      - package: FFmpegKit
+        product: Libswresample
       # Built by Gradle before Xcode runs: ./gradlew :phoneui:linkReleaseFrameworkIosArm64
       - framework: ../phoneui/build/bin/iosArm64/releaseFramework/LumenKit.framework
         embed: true
@@ -26,8 +38,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Lumen TV
-        CFBundleShortVersionString: "0.17.11"
-        CFBundleVersion: "67"
+        CFBundleShortVersionString: "0.17.12"
+        CFBundleVersion: "68"
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
