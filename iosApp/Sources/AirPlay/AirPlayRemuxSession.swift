@@ -141,6 +141,11 @@ final class AirPlayRemuxSession {
 
   /// Bu oturumun kaynak bağlantısı fiilen kapandı mı (writer döngüsü çözüldü)?
   var isSourceClosed: Bool { writer.isClosed }
+  /// Stereo AAC sound, whatever the source has. Set before `start`.
+  var plainAudio: Bool {
+    get { writer.plainAudio }
+    set { writer.plainAudio = newValue }
+  }
   var hasSubtitleRendition: Bool { writer.clientPlaylistFileName == "master.m3u8" }
 
   init(

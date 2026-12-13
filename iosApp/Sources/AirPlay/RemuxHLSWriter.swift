@@ -83,6 +83,10 @@ final class RemuxHLSWriter {
     AV_CODEC_ID_MP3.rawValue,
   ]
 
+  /// Lumen TV: the sound as stereo AAC whatever the source has, for a television that plays nothing of a Dolby or 5.1
+  /// track. Set before `start()`.
+  var plainAudio = false
+
   private let sourceURL: URL
   private let outputDirectory: URL
   private let startSeconds: TimeInterval
@@ -529,7 +533,7 @@ final class RemuxHLSWriter {
     /// Bir sonraki encode frame'inin PTS'i (örnek biriminde); ilk frame'de kurulur.
     private var nextPts: Int64 = .min
 
-    init?(inStream: UnsafeMutablePointer<AVStream>) {
+    init?(inStream: UnsafeMutablePointer<AVStream>, stereo: Bool = false) {
       guard let codecpar = inStream.pointee.codecpar,
             let decCodec = avcodec_find_decoder(codecpar.pointee.codec_id),
             let decCtx = avcodec_alloc_context3(decCodec)
@@ -554,7 +558,7 @@ final class RemuxHLSWriter {
       sampleRate = rate
       encCtx.pointee.sample_rate = rate
       av_channel_layout_copy(&encCtx.pointee.ch_layout, &decCtx.pointee.ch_layout)
-      if encCtx.pointee.ch_layout.nb_channels <= 0 || encCtx.pointee.ch_layout.nb_channels > 6 {
+      if encCtx.pointee.ch_layout.nb_channels <= 0 || encCtx.pointee.ch_layout.nb_channels > (stereo ? 2 : 6) {
         av_channel_layout_uninit(&encCtx.pointee.ch_layout)
         av_channel_layout_default(&encCtx.pointee.ch_layout, 2)
       }
@@ -1382,7 +1386,7 @@ final class RemuxHLSWriter {
     var audioMode: AudioMode = .none
     var audioFilter: ADTSToASCFilter?
     if firstAudioIndex >= 0, let audioStream = input.pointee.streams[firstAudioIndex] {
-      var canCopy = passthrough.contains(audioCodecId)
+      var canCopy = passthrough.contains(audioCodecId) && !plainAudio
       // AAC without extradata is ADTS (MPEG-TS): fMP4 cannot take it as is. AAC that
       // already carries its config (MKV/MP4) is copied untouched, as before.
       if canCopy, format == .fmp4, audioCodecId == AV_CODEC_ID_AAC.rawValue,
@@ -1397,7 +1401,7 @@ final class RemuxHLSWriter {
       }
       if canCopy {
         audioMode = .copy(inputIndex: firstAudioIndex)
-      } else if let transcoder = AudioTranscoder(inStream: audioStream) {
+      } else if let transcoder = AudioTranscoder(inStream: audioStream, stereo: plainAudio) {
         Log.info("AirPlayRemux", "audio transcode to AAC (source codec id \(audioCodecId))")
         audioMode = .transcode(inputIndex: firstAudioIndex, transcoder)
       } else {
@@ -1685,7 +1689,7 @@ final class RemuxHLSWriter {
           // transcoder starts on the new timeline with nothing queued.
           if case let .transcode(audioIndex, _) = audioMode,
              let audioStream = input.pointee.streams[audioIndex],
-             let fresh = AudioTranscoder(inStream: audioStream)
+             let fresh = AudioTranscoder(inStream: audioStream, stereo: plainAudio)
           {
             audioMode = .transcode(inputIndex: audioIndex, fresh)
           }

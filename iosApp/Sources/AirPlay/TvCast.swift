@@ -67,6 +67,10 @@ final class TvCast: ObservableObject {
     private var steady = 0
     private var pausedAt: Date?
 
+    /// Televisions that showed nothing until the sound was plain stereo AAC, until the app closes.
+    private static var plainSound = Set<String>()
+    private var plain = false
+
     /// AirPlay devices that took the sound and never the picture (speakers), until the app closes.
     private static var speakers = Set<String>()
 
@@ -96,6 +100,7 @@ final class TvCast: ObservableObject {
         seenOnTV = false
         waitingPicture = 0
         tracks = nil
+        plain = Self.device.map { Self.plainSound.contains($0.uid) } ?? false
         phase = .preparing
         foreground = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in self?.checkServer() }
@@ -173,6 +178,7 @@ final class TvCast: ObservableObject {
             return
         }
         session = s
+        s.plainAudio = plain
         s.onError = { [weak self, weak s] error in
             guard let self, let s, self.session === s else { return }
             self.broke(error)
@@ -277,7 +283,7 @@ final class TvCast: ObservableObject {
                 return
             }
         }
-        if let error { let e = error as NSError; report("erreur \(e.domain) \(e.code)") }
+        if let error { let e = error as NSError; report("erreur \(e.domain) \(e.code)"); if !moving, phase == .playing { plain = true } }
         guard retries < 2 else { finish("AirPlay interrompu : la lecture reprend sur l'iPhone"); return }
         retries += 1
         reopen(at: position)
@@ -396,12 +402,19 @@ final class TvCast: ObservableObject {
                 report("bloqué (essai \(retries + 1))")
                 stuck = 0
                 // Never a picture after a second try: the television does not want this stream.
-                if !moving, retries >= 1 { finish("La télé n'arrive pas à lire cette vidéo en AirPlay") } else { broke(nil) }
+                if !moving, retries >= 1 { finish("La télé n'arrive pas à lire cette vidéo en AirPlay"); return }
+                // Not all televisions take Dolby 5.1 over AirPlay: the second try has plain sound.
+                if !moving { plain = true }
+                broke(nil)
             }
             return
         }
         lastTime = now
-        if !moving { moving = true; refresh() }
+        if !moving {
+            moving = true
+            if plain, onTV, let d = Self.device { Self.plainSound.insert(d.uid) }
+            refresh()
+        }
         stuck = 0
         steady += 1
         if steady >= 60 { retries = 0 }
@@ -421,7 +434,7 @@ final class TvCast: ObservableObject {
         let kind = source.live ? "direct" : "film"
         let lines: [String] = [
             "appareil: " + (Self.device?.portName ?? "-"),
-            "source: \(kind) .\(source.url.pathExtension) à \(Int(position)) s, début \(Int(offset)) s",
+            "source: \(kind)\(plain ? " son simple" : "") .\(source.url.pathExtension) à \(Int(position)) s, début \(Int(offset)) s",
             "lecteur: " + (player?.diagnostic ?? "-"),
             "télé: " + (session?.receiverFetchSummary ?? "-"),
             "conversion: " + (session?.writerSummary ?? "-"),
