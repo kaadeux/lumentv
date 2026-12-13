@@ -111,6 +111,11 @@ struct PlayerScreen: View {
     @StateObject private var cast = TvCast()
     /// This stream was refused by the device: the sound alone goes there, until another choice.
     @State private var castRefused = false
+    /// The television was given the address itself (MP4, HLS) and shows nothing: seconds without advancing, then the
+    /// film goes through the iPhone like the others.
+    @State private var tvStuck = 0
+    @State private var tvTime: TimeInterval = -1
+    @State private var throughPhone = false
     /// Back from the television: where the iPhone goes on, in seconds.
     @State private var resumeAt: TimeInterval?
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -454,7 +459,8 @@ struct PlayerScreen: View {
             showCastTime()
         }
         let external = airplay && !cast.active && (player.playerLayer?.player.isExternalPlaybackActive ?? false)
-        if external != onTV { onTV = external }
+        if external != onTV { onTV = external; tvStuck = 0; tvTime = -1 }
+        if external { watchTv() }
         let ms = Int64(player.timemodel.currentTime) * 1000
         let current = request.skips.first { $0.startMs <= ms && ms < $0.endMs - 1000 }
         if current?.label != skip?.label || current?.startMs != skip?.startMs { skip = current }
@@ -488,17 +494,39 @@ struct PlayerScreen: View {
         if on { sendToTv() } else { onTV = false }
     }
 
+    /// The television reads the provider's address by itself: a server may refuse it (one connection, unknown player),
+    /// and it then waits for ever.
+    private func watchTv() {
+        guard let layer = player.playerLayer, playing || loading else { tvStuck = 0; return }
+        let now = layer.player.currentPlaybackTime
+        if abs(now - tvTime) > 0.2 { tvTime = now; tvStuck = 0; return }
+        tvStuck += 1
+        guard tvStuck >= 10 else { return }
+        tvStuck = 0
+        // Through the iPhone it did not work either: the picture stays here.
+        if castRefused || throughPhone { layer.player.allowsExternalPlayback = false; return }
+        let kind = request.live ? "direct" : "film"
+        MainKt.reportProblem(error: "AirPlay : la télé ne lit pas l'adresse directe",
+                             detail: "\(kind) .\(url.pathExtension) à \(player.timemodel.currentTime) s")
+        throughPhone = true
+        sendToTv()
+    }
+
     /// Once the film plays here and a television is chosen: the film goes there. What Apple's player reads (MP4, HLS)
     /// goes by itself; the rest (MKV, TS: nearly everything) is converted on the way.
     private func sendToTv() {
         guard airplay, !castRefused, !cast.active, !failed, !closed, !TvCast.isSpeaker,
-              let layer = player.playerLayer, layer.player.isReadyToPlay, !(layer.player is KSAVPlayer) else { return }
+              let layer = player.playerLayer else { return }
+        let apple = layer.player is KSAVPlayer
+        guard apple ? throughPhone : layer.player.isReadyToPlay else { return }
         let total = layer.player.duration
-        let audio = layer.player.tracks(mediaType: .audio).first { $0.isEnabled }.map { Int($0.trackID) }
+        // Apple's player numbers the tracks its own way: the file's first one then.
+        let audio: Int? = apple ? nil : layer.player.tracks(mediaType: .audio).first { $0.isEnabled }.map { Int($0.trackID) }
+        let here: TimeInterval = apple ? TimeInterval(player.timemodel.currentTime) : layer.player.currentPlaybackTime
         let embedded = player.subtitleModel.selectedSubtitleInfo as? FFmpegAssetTrack
         let source = TvCast.Source(
             url: url, live: request.live, userAgent: request.userAgent ?? "Lumen TV", title: request.title,
-            start: request.live ? 0 : max(0, layer.player.currentPlaybackTime),
+            start: request.live ? 0 : max(0, here),
             duration: !request.live && total.isFinite ? total : 0, audio: audio,
             subtitle: embedded.flatMap { $0.isImageSubtitle ? nil : Int($0.trackID) })
         if let reason = cast.start(source) {

@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import LumenKit
 import MediaPlayer
 import SwiftUI
 import UIKit
@@ -58,7 +59,11 @@ final class TvCast: ObservableObject {
     private var remote = false
     private var seenOnTV = false
     private var waitingPicture = 0
+    /// Seconds without the film advancing, while it should.
     private var stuck = 0
+    private var lastTime: TimeInterval = 0
+    /// The film advanced since this conversion was handed to the player.
+    private var moving = false
     private var steady = 0
     private var pausedAt: Date?
 
@@ -193,16 +198,20 @@ final class TvCast: ObservableObject {
         if source.audio == nil, let a = tracks?.selectedAudioID, a >= 0 { self.source?.audio = a }
         // The conversion starts at the key picture before the position asked, or at 0 when the server cannot jump.
         offset = s.videoStartOffsetSeconds
-        let local = source.live || s.effectiveStartOffsetSeconds != s.startOffsetSeconds ? 0 : max(0, s.startOffsetSeconds - offset)
         if duration <= 0 { duration = s.sourceDurationSeconds }
         // A jump asked meanwhile keeps its own place on the bar.
-        if seekWork == nil { position = source.live ? 0 : offset + local }
+        if seekWork == nil { position = source.live ? 0 : offset }
         let p = player ?? makePlayer()
         // The sound session, let go by the iPhone's player.
         let audio = AVAudioSession.sharedInstance()
         try? audio.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
         try? audio.setActive(true)
-        p.load(url: url, startAt: local, autoPlay: !paused, preferredLegible: s.hasSubtitleRendition)
+        // Played at once from its first picture (a few seconds before the place asked). Never a jump before playing: a
+        // television opens the stream only when told to play, and the jump could wait for it for ever.
+        p.load(url: url, startAt: nil, autoPlay: !paused, preferredLegible: s.hasSubtitleRendition)
+        stuck = 0
+        lastTime = 0
+        moving = false
         opening = false
         phase = .playing
         loading = !paused
@@ -235,10 +244,10 @@ final class TvCast: ObservableObject {
         guard phase == .playing, let player else { return }
         if onTV != player.isExternalPlaybackActive { onTV = player.isExternalPlaybackActive }
         if onTV { seenOnTV = true }
-        let wait = opening || seekWork != nil || (!paused && (player.isBuffering || player.isInitialSeekPending))
+        let wait = opening || seekWork != nil || (!paused && (!moving || player.isBuffering))
         if loading != wait { loading = wait }
         // Paused or played with the television's remote.
-        if onTV, !opening, player.isReadyToPlay, !player.isInitialSeekPending, !player.isBuffering, player.isPaused != paused,
+        if onTV, !opening, moving, player.isReadyToPlay, !player.isInitialSeekPending, !player.isBuffering, player.isPaused != paused,
            duration <= 0 || position < duration - 3 {
             paused = player.isPaused
             pausedAt = paused ? Date() : nil
@@ -268,6 +277,7 @@ final class TvCast: ObservableObject {
                 return
             }
         }
+        if let error { let e = error as NSError; report("erreur \(e.domain) \(e.code)") }
         guard retries < 2 else { finish("AirPlay interrompu : la lecture reprend sur l'iPhone"); return }
         retries += 1
         reopen(at: position)
@@ -371,13 +381,27 @@ final class TvCast: ObservableObject {
         guard phase == .playing else { return }
         refresh()
         if !onTV, Self.device == nil { routeChanged() }
-        guard !opening, !paused, let player else { return }
-        if player.isBuffering {
+        guard !opening, !paused, seekWork == nil, let player else { return }
+        // Whatever the player says it is doing: a film that does not advance is stuck.
+        let now = player.currentTime
+        if abs(now - lastTime) < 0.2 {
             stuck += 1
             steady = 0
-            if stuck >= 30 { stuck = 0; broke(nil) }
+            // Handed over to the television, the player sometimes stays stopped.
+            if !moving, player.isPaused, stuck % 5 == 0 { player.play() }
+            if !moving, onTV, stuck >= 15, session?.lastReceiverFetchAt == nil {
+                report("la télé n'a rien demandé à l'iPhone")
+                finish("La télé n'arrive pas à joindre l'iPhone : même Wi-Fi, sans VPN ni réseau invité")
+            } else if stuck >= 25 {
+                report("bloqué (essai \(retries + 1))")
+                stuck = 0
+                // Never a picture after a second try: the television does not want this stream.
+                if !moving, retries >= 1 { finish("La télé n'arrive pas à lire cette vidéo en AirPlay") } else { broke(nil) }
+            }
             return
         }
+        lastTime = now
+        if !moving { moving = true; refresh() }
         stuck = 0
         steady += 1
         if steady >= 60 { retries = 0 }
@@ -389,6 +413,20 @@ final class TvCast: ObservableObject {
                 finish("Cet appareil AirPlay ne prend que le son")
             }
         }
+    }
+
+    /// What happened, sent to the developer as the crashes are (accounts and addresses masked).
+    private func report(_ what: String) {
+        guard let source else { return }
+        let kind = source.live ? "direct" : "film"
+        let lines: [String] = [
+            "appareil: " + (Self.device?.portName ?? "-"),
+            "source: \(kind) .\(source.url.pathExtension) à \(Int(position)) s, début \(Int(offset)) s",
+            "lecteur: " + (player?.diagnostic ?? "-"),
+            "télé: " + (session?.receiverFetchSummary ?? "-"),
+            "conversion: " + (session?.writerSummary ?? "-"),
+        ]
+        MainKt.reportProblem(error: "AirPlay : " + what, detail: lines.joined(separator: "\n"))
     }
 
     // ---- iOS -----------------------------------------------------------------------------------------------------

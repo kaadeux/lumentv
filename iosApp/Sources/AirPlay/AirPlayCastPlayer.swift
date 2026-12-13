@@ -385,6 +385,16 @@ final class AirPlayCastPlayer: NSObject {
     Log.info("AirPlayCast", "\(context); last error log entries: \(tail)")
   }
 
+  /// Where the item stands, for a problem report (no address in it).
+  var diagnostic: String {
+    var status = "none"
+    if let item { status = item.status == .readyToPlay ? "ready" : item.status == .failed ? "failed" : "unknown" }
+    let errors = item.flatMap { Self.errorLogTail(of: $0, count: 4) } ?? "-"
+    let waiting = player.reasonForWaitingToPlay?.rawValue ?? "-"
+    return "item=\(status) time=\(Int(currentTime)) rate=\(player.rate) control=\(player.timeControlStatus.rawValue) "
+      + "external=\(isExternalPlaybackActive) waiting=\(waiting) errors=\(errors)"
+  }
+
   /// The newest `count` entries of the item's error log, oldest first, or nil when
   /// there are none.
   private static func errorLogTail(of item: AVPlayerItem, count: Int) -> String? {

@@ -71,14 +71,29 @@ private fun Images() = setSingletonImageLoaderFactory { context ->
         .build()
 }
 
+private fun reportedApp() = com.lumentv.core.CrashReports.App("iphone", plist("CFBundleShortVersionString") + " (" + plist("CFBundleVersion") + ")",
+    UIDevice.currentDevice.name, "iOS " + UIDevice.currentDevice.systemVersion + " · " + UIDevice.currentDevice.model)
+
+/** Something the Swift player could not do (AirPlay): sent at once, as the crashes are (accounts and addresses masked). */
+fun reportProblem(error: String, detail: String) {
+    val core = IosApp.core
+    val app = reportedApp()
+    core.scope.launch {
+        runCatching {
+            val file = com.lumentv.core.CrashReports.fileIn(core.platform.filesDir)
+            com.lumentv.core.CrashReports.recordText(file, error, detail, app, com.lumentv.core.nowMillis(), "Lecteur")
+            com.lumentv.core.CrashReports.send(file, core.platform.http, core.platform.syncUrl)
+        }
+    }
+}
+
 /**
  * An error Kotlin does not catch closes the app (the Films tab of 0.16.14): written down first, then sent at the next
  * start (CrashReports, the same as on Android and the PC).
  */
 @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
 private fun installCrashReports() {
-    val app = com.lumentv.core.CrashReports.App("iphone", plist("CFBundleShortVersionString") + " (" + plist("CFBundleVersion") + ")",
-        UIDevice.currentDevice.name, "iOS " + UIDevice.currentDevice.systemVersion + " · " + UIDevice.currentDevice.model)
+    val app = reportedApp()
     val file = com.lumentv.core.CrashReports.fileIn(folder(NSDocumentDirectory))
     var previous: kotlin.native.ReportUnhandledExceptionHook? = null
     previous = kotlin.native.setUnhandledExceptionHook { e ->
