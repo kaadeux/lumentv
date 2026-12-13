@@ -327,7 +327,7 @@ class PlayerWindow private constructor(private val state: AppState) {
         // VLC draws into the window: it must be on screen before playback starts.
         frame.isVisible = true
         frame.toFront()
-        if (!overlayOn) { player.overlay().set(overlay); player.overlay().enable(true); overlayOn = true }
+        if (!overlayOn) { player.overlay().set(overlay); keepOverlay(frame); player.overlay().enable(true); overlayOn = true }
         // Films and episodes go through the relay, which resumes a download the server stops feeding (StreamRelay).
         // Through the relay (encrypted DNS, HTTPS when the server allows it): films, episodes and live channels.
         // HLS (.m3u8) stays direct: its segments are addressed relative to the playlist.
@@ -688,6 +688,14 @@ class PlayerWindow private constructor(private val state: AppState) {
             val w = instance ?: PlayerWindow(state).also { instance = it }
             w.play(item)
         }
+
+        /**
+         * vlcj hides the controls' window as soon as [frame] is no longer the active one: with another program in use,
+         * the mouse back over the picture showed nothing. The controls stay over the player (and under the other
+         * programs, as a window [frame] owns; Windows hides it with a minimised player).
+         */
+        internal fun keepOverlay(frame: java.awt.Window) =
+            frame.windowListeners.filter { it.javaClass.name.endsWith("OverlayApi\$OverlayWindowAdapter") }.forEach(frame::removeWindowListener)
 
         fun release() { instance?.let { it.close(); it.component.release() }; instance = null }
         fun fmt(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }
