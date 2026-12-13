@@ -781,29 +781,41 @@ final class RemuxHLSWriter {
     /// that carries neither pts nor dts.
     var hasReference: Bool { lastDTS != nil }
 
-    /// Video: dts daima sentezlenir. nil = paket atlanmalı (ilk karede pts yok).
-    mutating func repairVideo(pts: Int64, duration: Int64) -> (pts: Int64, dts: Int64)? {
-      let dur = max(duration > 0 ? duration : lastDuration, 1)
-      let outPts: Int64
-      let outDts: Int64
-      if let last = lastDTS {
-        var dts = last + dur
-        if pts != Int64.min, dts > pts { dts = pts }
-        if dts <= last { dts = last + 1 }
-        // Geriye zaman sıçramasında monotonluk bump'ı dts'i pts'in üstüne
-        // itebilir; muxer EINVAL ile ölmesin diye pts kaldırılır.
-        outPts = (pts != Int64.min && pts < dts) ? dts : pts
-        outDts = dts
-      } else {
-        guard pts != Int64.min else { return nil }
-        // İlk kare (keyframe): decode saati pts'in ~4 kare gerisinden başlar ki
-        // B-frame'lerde dts ≤ pts hep sağlansın (mp4 edit list telafi eder).
-        outPts = pts
-        outDts = pts - dur * 4
+    /// The decode times still to come: the latest presentation times, in order.
+    private var upcoming: [Int64] = []
+    private var anchor: Int64?
+
+    /// Lumen TV: a decode time is the smallest of the last five presentation times, which four frames of reordering
+    /// allow. Adding up frame durations (rounded to the millisecond in MKV) let it slip behind for good: seconds
+    /// after a few minutes at 29.97 pictures a second. `frame` is the exact duration of a picture; with `rounding`,
+    /// times that are within that much of an even cadence are put back on it (MKV times are whole milliseconds).
+    /// nil = the packet is skipped (no pts on the first picture).
+    mutating func repairVideo(
+      pts: Int64, duration: Int64, frame: Double = 0, rounding: Double = 0
+    ) -> (pts: Int64, dts: Int64)? {
+      let missing = pts == Int64.min
+      if missing, lastDTS == nil { return nil }
+      let dur = max(frame > 0 ? Int64(frame.rounded()) : duration > 0 ? duration : lastDuration, 1)
+      var time = missing ? (upcoming.last ?? 0) + dur : pts
+      if !missing, frame > 0, rounding > 0 {
+        let from = anchor ?? pts
+        let even = Double(from) + (Double(pts - from) / frame).rounded() * frame
+        if abs(even - Double(pts)) <= rounding {
+          time = Int64(even.rounded())
+          anchor = from
+        } else {
+          anchor = pts
+        }
       }
-      lastDTS = outDts
+      if upcoming.isEmpty { upcoming = (1...4).map { time - dur * Int64(5 - $0) } }
+      upcoming.append(time)
+      upcoming.sort()
+      var dts = upcoming.removeFirst()
+      if let last = lastDTS, dts <= last { dts = last + 1 }
+      lastDTS = dts
       if duration > 0 { lastDuration = duration }
-      return (outPts, outDts)
+      // After a step back in time the decode time may pass the presentation time, which the muxer refuses.
+      return (missing ? pts : max(time, dts), dts)
     }
 
     /// Ses: konteyner ts'i güvenilir; yalnız eksik/geri durumda düzeltilir.
@@ -1139,6 +1151,25 @@ final class RemuxHLSWriter {
   /// alone was shifted and overlapped segment 1 by those frames. With one base for
   /// the whole session no context ever sees a negative dts.
   static let tsTimestampBase90k: Int64 = 900_000
+
+  /// The exact duration of a picture on the output's clock, 0 when the source does not say.
+  private static func frameTicks(
+    of input: UnsafeMutablePointer<AVStream>, in output: UnsafeMutablePointer<AVStream>
+  ) -> Double {
+    let rate = av_q2d(input.pointee.avg_frame_rate)
+    let tick = av_q2d(output.pointee.time_base)
+    guard input.pointee.avg_frame_rate.den > 0, rate > 1, rate < 130, tick > 0 else { return 0 }
+    return 1 / rate / tick
+  }
+
+  /// How far a time may be from the truth because the source counts in milliseconds; 0 for a finer clock.
+  private static func roundingTicks(
+    of input: UnsafeMutablePointer<AVStream>, in output: UnsafeMutablePointer<AVStream>
+  ) -> Double {
+    let source = av_q2d(input.pointee.time_base)
+    let tick = av_q2d(output.pointee.time_base)
+    return source > 0.0009 && source < 0.002 && tick > 0 ? 1.1 * source / tick : 0
+  }
 
   private static func tsTimestampBase(in timeBase: AVRational) -> Int64 {
     av_rescale_q(tsTimestampBase90k, AVRational(num: 1, den: 90_000), timeBase)
@@ -1757,8 +1788,10 @@ final class RemuxHLSWriter {
       packet.stream_index = Int32(outIndex)
       av_packet_rescale_ts(&packet, inStream.pointee.time_base, outStream.pointee.time_base)
       if isVideo {
-        guard let repaired = videoClock.repairVideo(pts: packet.pts, duration: packet.duration)
-        else { continue }
+        guard let repaired = videoClock.repairVideo(
+          pts: packet.pts, duration: packet.duration,
+          frame: Self.frameTicks(of: inStream, in: outStream), rounding: Self.roundingTicks(of: inStream, in: outStream)
+        ) else { continue }
         packet.pts = repaired.pts
         packet.dts = repaired.dts
       } else {
@@ -2087,8 +2120,10 @@ final class RemuxHLSWriter {
       av_packet_rescale_ts(&packet, inStream.pointee.time_base, outStream.pointee.time_base)
       if isVideo {
         let isFirstVideoPacket = !videoClock.hasReference
-        guard let repaired = videoClock.repairVideo(pts: packet.pts, duration: packet.duration)
-        else { continue }
+        guard let repaired = videoClock.repairVideo(
+          pts: packet.pts, duration: packet.duration,
+          frame: Self.frameTicks(of: inStream, in: outStream), rounding: Self.roundingTicks(of: inStream, in: outStream)
+        ) else { continue }
         packet.pts = repaired.pts
         packet.dts = repaired.dts
         if isFirstVideoPacket {

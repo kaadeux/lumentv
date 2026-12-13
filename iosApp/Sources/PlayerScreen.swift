@@ -771,7 +771,8 @@ final class LandscapeHost<Content: View>: UIHostingController<Content> {
 /// (shown off screen; it also keeps iOS's own volume banner away while the player's pill moves).
 enum SystemVolume {
     private static let view: MPVolumeView = {
-        let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        // Really off screen: its slider's knob showed as a faint disc in the middle of the film.
+        let v = MPVolumeView(frame: CGRect(x: -3000, y: -3000, width: 1, height: 1))
         return v
     }()
 
