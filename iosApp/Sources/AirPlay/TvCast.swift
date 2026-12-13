@@ -116,7 +116,7 @@ final class TvCast: ObservableObject {
         tearDown()
         phase = .closing
         loading = true
-        waitClosed(old, tries: 20) { [weak self] in
+        waitClosed(old, tries: 40) { [weak self] in
             guard let self, self.phase == .closing else { return }
             self.loading = false
             self.events.send(.stopped(at, reason))
@@ -129,7 +129,7 @@ final class TvCast: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { then() }
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.waitClosed(s, tries: tries - 1, then: then) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.waitClosed(s, tries: tries - 1, then: then) }
     }
 
     /// The player's screen closes.
@@ -271,6 +271,8 @@ final class TvCast: ObservableObject {
     /// Two new attempts from the same place, then back to the iPhone.
     private func broke(_ error: Error?) {
         guard phase == .preparing || phase == .playing else { return }
+        // AirPlay was left: Apple's player reports it as a failure. Nothing to repair, the film goes on here.
+        if seenOnTV, Self.device == nil { finish(nil); return }
         if let e = error as? RemuxHLSWriter.RemuxError, case .noCompatibleStreams = e {
             finish("Ce format d'image ne passe pas en AirPlay")
             return
@@ -376,10 +378,13 @@ final class TvCast: ObservableObject {
             guard let self else { return }
             self.routeWork = nil
             guard Self.device == nil else { return }
-            if self.phase == .preparing || self.opening { self.routeChanged() } else if !self.onTV { self.finish(nil) }
+            // Before the television showed anything, the route may only come back with the player.
+            if self.seenOnTV { self.finish(nil) }
+            else if self.phase == .preparing || self.opening { self.routeChanged() } else if !self.onTV { self.finish(nil) }
         }
         routeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        // Left while the film plays there: back here at once.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (seenOnTV && !opening ? 0.8 : seenOnTV ? 5 : 3), execute: work)
     }
 
     /// Once a second, by the player's screen.
@@ -403,7 +408,7 @@ final class TvCast: ObservableObject {
                 stuck = 0
                 // Never a picture after a second try: the television does not want this stream.
                 if !moving, retries >= 1 { finish("La télé n'arrive pas à lire cette vidéo en AirPlay"); return }
-                // Not all televisions take Dolby 5.1 over AirPlay: the second try has plain sound.
+                // The second try converts the sound, even stereo.
                 if !moving { plain = true }
                 broke(nil)
             }

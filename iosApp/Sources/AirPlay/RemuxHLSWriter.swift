@@ -83,8 +83,8 @@ final class RemuxHLSWriter {
     AV_CODEC_ID_MP3.rawValue,
   ]
 
-  /// Lumen TV: the sound as stereo AAC whatever the source has, for a television that plays nothing of a Dolby or 5.1
-  /// track. Set before `start()`.
+  /// Lumen TV: the sound converted to AAC even when it is stereo AAC already, for a television that showed nothing of
+  /// the first try. Set before `start()`.
   var plainAudio = false
 
   private let sourceURL: URL
@@ -524,6 +524,7 @@ final class RemuxHLSWriter {
     /// Encoder çıkış paketlerinin time base'i: 1/sampleRate.
     var encoderTimeBase: AVRational { AVRational(num: 1, den: sampleRate) }
     private var swr: OpaquePointer?
+    private var mixesDown = false
     private let fifo: OpaquePointer
     private let sampleRate: Int32
     private let decodedFrame = av_frame_alloc()
@@ -533,7 +534,7 @@ final class RemuxHLSWriter {
     /// Bir sonraki encode frame'inin PTS'i (örnek biriminde); ilk frame'de kurulur.
     private var nextPts: Int64 = .min
 
-    init?(inStream: UnsafeMutablePointer<AVStream>, stereo: Bool = false) {
+    init?(inStream: UnsafeMutablePointer<AVStream>) {
       guard let codecpar = inStream.pointee.codecpar,
             let decCodec = avcodec_find_decoder(codecpar.pointee.codec_id),
             let decCtx = avcodec_alloc_context3(decCodec)
@@ -558,14 +559,12 @@ final class RemuxHLSWriter {
       sampleRate = rate
       encCtx.pointee.sample_rate = rate
       av_channel_layout_copy(&encCtx.pointee.ch_layout, &decCtx.pointee.ch_layout)
-      if encCtx.pointee.ch_layout.nb_channels <= 0 || encCtx.pointee.ch_layout.nb_channels > (stereo ? 2 : 6) {
+      if encCtx.pointee.ch_layout.nb_channels <= 0 || encCtx.pointee.ch_layout.nb_channels > 2 {
         av_channel_layout_uninit(&encCtx.pointee.ch_layout)
         av_channel_layout_default(&encCtx.pointee.ch_layout, 2)
       }
       encCtx.pointee.sample_fmt = AV_SAMPLE_FMT_FLTP
-      // 160 kbit/s is a stereo rate; spread over six channels it sounds thin.
-      // Apple's HLS authoring table gives 320 kbit/s for 5.1 AAC.
-      encCtx.pointee.bit_rate = encCtx.pointee.ch_layout.nb_channels > 2 ? 320_000 : 160_000
+      encCtx.pointee.bit_rate = encCtx.pointee.ch_layout.nb_channels > 1 ? 256_000 : 128_000
       encCtx.pointee.time_base = AVRational(num: 1, den: rate)
       // mp4/fMP4 için extradata (AudioSpecificConfig) global header'da olmalı.
       encCtx.pointee.flags |= 1 << 22  // AV_CODEC_FLAG_GLOBAL_HEADER (makro import edilmiyor)
@@ -636,6 +635,15 @@ final class RemuxHLSWriter {
             AVSampleFormat(rawValue: decodedFrame.pointee.format), decodedFrame.pointee.sample_rate,
             0, nil
           )
+          // 5.1 to stereo: the centre (the voices) as loud as the fronts, the surrounds behind, and some room left for
+          // their sum; what still goes over is rounded off below, not cut.
+          mixesDown = decodedFrame.pointee.ch_layout.nb_channels > 2
+          if mixesDown, let swr {
+            let options = UnsafeMutableRawPointer(swr)
+            av_opt_set_double(options, "center_mix_level", 1.0, 0)
+            av_opt_set_double(options, "surround_mix_level", 0.5, 0)
+            av_opt_set_double(options, "rematrix_volume", 0.7, 0)
+          }
           guard swr != nil, swr_init(swr) >= 0 else {
             throw RemuxError.openOutputFailed(-1)
           }
@@ -662,6 +670,15 @@ final class RemuxHLSWriter {
         if converted > 0 {
           let raw = UnsafeMutableRawPointer(convertedFrame.pointee.extended_data)
             .assumingMemoryBound(to: UnsafeMutableRawPointer?.self)
+          if mixesDown {
+            for channel in 0..<Int(encoder.pointee.ch_layout.nb_channels) {
+              guard let plane = raw[channel]?.assumingMemoryBound(to: Float.self) else { continue }
+              for i in 0..<Int(converted) {
+                let x = plane[i], level = abs(x)
+                if level > 0.8 { plane[i] = (x < 0 ? -1 : 1) * (0.8 + 0.2 * tanhf((level - 0.8) / 0.2)) }
+              }
+            }
+          }
           av_audio_fifo_write(fifo, raw, converted)
         }
         try drainEncoder(flush: false, emit: emit)
@@ -1386,7 +1403,11 @@ final class RemuxHLSWriter {
     var audioMode: AudioMode = .none
     var audioFilter: ADTSToASCFilter?
     if firstAudioIndex >= 0, let audioStream = input.pointee.streams[firstAudioIndex] {
-      var canCopy = passthrough.contains(audioCodecId) && !plainAudio
+      // Lumen TV: only stereo sound goes out untouched. A television over AirPlay played a 5.1 track muffled (a
+      // Hisense, December 2026): Dolby and 5.1 are mixed down to stereo here, voices first.
+      let dolby = audioCodecId == AV_CODEC_ID_AC3.rawValue || audioCodecId == AV_CODEC_ID_EAC3.rawValue
+      let channels = audioStream.pointee.codecpar?.pointee.ch_layout.nb_channels ?? 0
+      var canCopy = passthrough.contains(audioCodecId) && !plainAudio && !dolby && channels <= 2
       // AAC without extradata is ADTS (MPEG-TS): fMP4 cannot take it as is. AAC that
       // already carries its config (MKV/MP4) is copied untouched, as before.
       if canCopy, format == .fmp4, audioCodecId == AV_CODEC_ID_AAC.rawValue,
@@ -1401,7 +1422,7 @@ final class RemuxHLSWriter {
       }
       if canCopy {
         audioMode = .copy(inputIndex: firstAudioIndex)
-      } else if let transcoder = AudioTranscoder(inStream: audioStream, stereo: plainAudio) {
+      } else if let transcoder = AudioTranscoder(inStream: audioStream) {
         Log.info("AirPlayRemux", "audio transcode to AAC (source codec id \(audioCodecId))")
         audioMode = .transcode(inputIndex: firstAudioIndex, transcoder)
       } else {
@@ -1689,7 +1710,7 @@ final class RemuxHLSWriter {
           // transcoder starts on the new timeline with nothing queued.
           if case let .transcode(audioIndex, _) = audioMode,
              let audioStream = input.pointee.streams[audioIndex],
-             let fresh = AudioTranscoder(inStream: audioStream, stereo: plainAudio)
+             let fresh = AudioTranscoder(inStream: audioStream)
           {
             audioMode = .transcode(inputIndex: audioIndex, fresh)
           }

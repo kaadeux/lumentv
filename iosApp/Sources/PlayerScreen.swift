@@ -116,6 +116,8 @@ struct PlayerScreen: View {
     @State private var tvStuck = 0
     @State private var tvTime: TimeInterval = -1
     @State private var throughPhone = false
+    /// What plays on the television was played here by FFmpeg (MKV, TS).
+    @State private var castFromFFmpeg = false
     /// Back from the television: where the iPhone goes on, in seconds.
     @State private var resumeAt: TimeInterval?
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -534,6 +536,7 @@ struct PlayerScreen: View {
             say(reason)
             return
         }
+        castFromFFmpeg = !apple
         bufferingSince = nil
         stalls = []
         pausedAt = nil
@@ -553,6 +556,11 @@ struct PlayerScreen: View {
             played = false
             loading = true
             if let reason { castRefused = true; say(reason) }
+            // FFmpeg's player at once, as before the television: Apple's would first open the same film and refuse it.
+            if castFromFFmpeg {
+                KSOptions.firstPlayerType = KSMEPlayer.self
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { KSOptions.firstPlayerType = KSAVPlayer.self }
+            }
         }
     }
 
