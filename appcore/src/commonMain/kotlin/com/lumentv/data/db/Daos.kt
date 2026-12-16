@@ -279,6 +279,10 @@ interface EpgDao {
     suspend fun channels(pid: Long): List<EpgChannelEntity>
 
     @Query("DELETE FROM programs WHERE playlistId = :pid") suspend fun deletePrograms(pid: Long)
+    /** A new guide is written after the old one, deleted once the new one is complete (see EpgRepository.Staging). */
+    @Query("SELECT IFNULL(MAX(id), 0) FROM programs") suspend fun lastProgramId(): Long
+    @Query("DELETE FROM programs WHERE playlistId = :pid AND id <= :last") suspend fun deleteProgramsUpTo(pid: Long, last: Long)
+    @Query("DELETE FROM programs WHERE playlistId = :pid AND id > :last") suspend fun deleteProgramsAfter(pid: Long, last: Long)
     @Query("DELETE FROM epg_channels WHERE playlistId = :pid") suspend fun deleteChannels(pid: Long)
     @Query("DELETE FROM programs WHERE stop < :before") suspend fun deleteOlderThan(before: Long)
     @Query("DELETE FROM programs") suspend fun clearPrograms()

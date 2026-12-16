@@ -27,6 +27,8 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 data class NowNext(val now: ProgramEntity?, val next: ProgramEntity?)
@@ -88,73 +90,107 @@ class EpgRepository(
 
         val keep = HashSet<String>()
         val epgChannels = ArrayList<EpgChannelEntity>()
-        val programs = ArrayList<ProgramEntity>()
+        val began = nowMillis()
+        val staging = Staging(p.id, db.epg().lastProgramId())
+        var done = false
+        try {
+            playlists.openSource(url, playlists.userAgentFor(p)).use { stream ->
+                XmltvParser.parse(
+                    newReader(stream),
+                    onChannel = { c ->
+                        val key = c.id.lowercase()
+                        val byName = c.names.any { channelKeyName(it) in wantedNames }
+                        if (key in wantedIds || byName) keep += key
+                        // Every guide channel is listed (a few thousand small rows) so a wrong match can be corrected by hand.
+                        c.names.ifEmpty { listOf(c.id) }.forEach { n -> epgChannels += EpgChannelEntity(p.id, key, n, channelKeyName(n)) }
+                    },
+                    onProgram = { pr ->
+                        val key = pr.channel.lowercase()
+                        val start = pr.start + offset
+                        val stop = pr.stop + offset
+                        if ((key in keep || key in wantedIds) && stop > from && start < to) {
+                            staging.add(key, start, stop, pr.title, pr.description)
+                        }
+                    },
+                    wants = { val key = it.lowercase(); key in keep || key in wantedIds },
+                )
+            }
+            staging.flush()
+            runCatching { fillFrench(channels, from, to, now, epgChannels, staging) }
+                .onFailure { logWarn(TAG, "guide français : ${Redact.text(it.toString())}") } // the provider's alone then
+            staging.flush()
+            db.transaction {
+                db.epg().deleteProgramsUpTo(p.id, staging.before)
+                db.epg().deleteChannels(p.id)
+                epgChannels.distinctBy { it.epgKey to it.nameKey }.chunked(500).forEach { db.epg().insertChannels(it) }
+                db.playlists().update(db.playlists().get(p.id)!!.copy(lastEpgRefresh = nowMillis()))
+            }
+            done = true
+        } finally {
+            if (!done) withContext(NonCancellable) { runCatching { db.epg().deleteProgramsAfter(p.id, staging.before) } }
+        }
+        // Counted from what was written: matching the 50 000 channels of a big list again took seconds on a TV.
+        logWarn(TAG, "guide : ${staging.count} programmes en ${(nowMillis() - began) / 1000} s")
+        return "${staging.count} programmes · ${staging.ends.size} chaînes du guide"
+    }
 
-        playlists.openSource(url, playlists.userAgentFor(p)).use { stream ->
-            XmltvParser.parse(
-                newReader(stream),
-                onChannel = { c ->
-                    val key = c.id.lowercase()
-                    val byName = c.names.any { channelKeyName(it) in wantedNames }
-                    if (key in wantedIds || byName) keep += key
-                    // Every guide channel is listed (a few thousand small rows) so a wrong match can be corrected by hand.
-                    c.names.ifEmpty { listOf(c.id) }.forEach { n -> epgChannels += EpgChannelEntity(p.id, key, n, channelKeyName(n)) }
-                },
-                onProgram = { pr ->
-                    val key = pr.channel.lowercase()
-                    val start = pr.start + offset
-                    val stop = pr.stop + offset
-                    if ((key in keep || key in wantedIds) && stop > from && start < to && programs.size < MAX_PROGRAMS) {
-                        programs += ProgramEntity(
-                            playlistId = p.id, epgKey = key, start = start, stop = stop, title = pr.title,
-                            titleNorm = normalize(pr.title), description = pr.description?.take(800),
-                        )
-                    }
-                },
-            )
+    /**
+     * The programmes, written two thousand at a time as the guide is read, after the old ones (whose ids are up to
+     * [before]): those are deleted once the guide is complete, so it stays on screen meanwhile (the grid shows a
+     * programme once), and an import cut short leaves it as it was. The whole guide held in memory first (276 000
+     * programmes, a provider's in December 2026, plus the French one) filled the TV's 384 MB: the app closed, started
+     * the import again, and the player froze for want of memory meanwhile.
+     */
+    private inner class Staging(val pid: Long, val before: Long) {
+        var count = 0
+            private set
+        /** When each guide channel's programmes end, for the French fill. */
+        val ends = HashMap<String, Long>()
+        private val starts = HashMap<String, HashSet<Long>>()
+        private val batch = ArrayList<ProgramEntity>(BATCH)
+
+        /** False when the programme is not kept: a second one at the same start (a guide can list a channel twice), or too many. */
+        fun add(key: String, start: Long, stop: Long, title: String, description: String?): Boolean {
+            if (count >= MAX_PROGRAMS || !starts.getOrPut(key) { HashSet() }.add(start)) return false
+            if (stop > (ends[key] ?: 0)) ends[key] = stop
+            batch += ProgramEntity(playlistId = pid, epgKey = key, start = start, stop = stop, title = title,
+                titleNorm = normalize(title), description = description?.take(800))
+            count++
+            if (batch.size >= BATCH) flush()
+            return true
         }
-        runCatching { fillFrench(p.id, channels, from, to, now, epgChannels, programs) }
-            .onFailure { logWarn(TAG, "guide français : ${Redact.text(it.toString())}") } // the provider's alone then
-        db.transaction {
-            db.epg().deletePrograms(p.id)
-            db.epg().deleteChannels(p.id)
-            epgChannels.distinctBy { it.epgKey to it.nameKey }.chunked(500).forEach { db.epg().insertChannels(it) }
-            // A guide can list a channel twice (two sources): one programme per start.
-            programs.distinctBy { it.epgKey to it.start }.chunked(1000).forEach { db.epg().insertPrograms(it) }
-            db.playlists().update(db.playlists().get(p.id)!!.copy(lastEpgRefresh = nowMillis()))
+
+        /** Called from the guide's reader, which is no coroutine: it waits for the rows to be written. */
+        fun flush() {
+            if (batch.isEmpty()) return
+            val rows = ArrayList(batch)
+            batch.clear()
+            runBlocking { db.epg().insertPrograms(rows) }
         }
-        val matched = channels.count { matcher(p.id).keyFor(it.epgOverride, it.ch.epgId, it.ch.name, it.ch.groupName) != null }
-        return "${programs.size} programmes · $matched chaînes associées"
     }
 
     /** The French channels without programmes, or whose programmes stop within hours, from the free French guide. */
-    private fun fillFrench(pid: Long, channels: List<ChannelRow>, from: Long, to: Long, now: Long,
-                           epgChannels: MutableList<EpgChannelEntity>, programs: MutableList<ProgramEntity>) {
-        val ends = HashMap<String, Long>()
-        programs.forEach { if (it.stop > (ends[it.epgKey] ?: 0)) ends[it.epgKey] = it.stop }
+    private fun fillFrench(channels: List<ChannelRow>, from: Long, to: Long, now: Long,
+                           epgChannels: MutableList<EpgChannelEntity>, staging: Staging) {
         val names = HashMap<String, String>()
         epgChannels.forEach { if (it.nameKey !in names) names[it.nameKey] = it.epgKey }
         val provider = EpgMatcher(epgChannels.mapTo(HashSet()) { it.epgKey }, names)
-        val fill = FrenchFill(now, ends)
+        val fill = FrenchFill(now, HashMap(staging.ends))
         channels.forEach { c ->
             fill.add(c.ch.name, c.ch.groupName, provider.keyFor(c.epgOverride, c.ch.epgId, c.ch.name) ?: (FrenchFill.PREFIX + FrenchTvGuide.channelKey(c.ch.name)))
         }
         if (fill.isEmpty) return
-        val before = programs.size
+        val before = staging.count
         val added = HashSet<String>()
         playlists.openSource(FrenchTvGuide.URL, "LumenTV").use { stream ->
             XmltvParser.parse(newReader(stream), onChannel = { c -> fill.channel(c.id, c.names) }, onProgram = { pr ->
                 if (pr.stop > from && pr.start < to) fill.programme(pr.channel, pr.start, pr.stop) { key, start ->
-                    if (programs.size < MAX_PROGRAMS) {
-                        programs += ProgramEntity(playlistId = pid, epgKey = key, start = start, stop = pr.stop, title = pr.title,
-                            titleNorm = normalize(pr.title), description = pr.description?.take(800))
-                        if (key.startsWith(FrenchFill.PREFIX)) added += key
-                    }
+                    if (staging.add(key, start, pr.stop, pr.title, pr.description) && key.startsWith(FrenchFill.PREFIX)) added += key
                 }
-            })
+            }, wants = fill::wants)
         }
-        added.forEach { epgChannels += EpgChannelEntity(pid, it, it.removePrefix(FrenchFill.PREFIX), it) }
-        logWarn(TAG, "guide français : ${programs.size - before} programmes ajoutés")
+        added.forEach { epgChannels += EpgChannelEntity(staging.pid, it, it.removePrefix(FrenchFill.PREFIX), it) }
+        logWarn(TAG, "guide français : ${staging.count - before} programmes ajoutés")
     }
 
     suspend fun matcher(playlistId: Long): EpgMatcher {
@@ -225,5 +261,6 @@ class EpgRepository(
         const val HOUR = 3_600_000L
         const val DAY = 24 * HOUR
         private const val MAX_PROGRAMS = 600_000
+        private const val BATCH = 2000
     }
 }

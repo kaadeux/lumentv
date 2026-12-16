@@ -101,6 +101,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         com.lumentv.core.CrashReports.where = "Lecteur"
         super.onCreate(savedInstanceState)
+        // The posters and logos of the screens left behind give their memory to the video; they come back from the disk.
+        runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         phone = !com.lumentv.ui.Device.isTv(this)
         if (phone) {

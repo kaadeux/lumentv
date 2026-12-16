@@ -87,6 +87,12 @@ class AppGraph(app: Application) {
 }
 
 class LumenApp : Application(), ImageLoaderFactory {
+    /** Android short of memory, or the app out of sight: the pictures kept in memory go first (they are on the disk). */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+    }
+
     /**
      * A crash is written down before the app closes, and sent at the next start (CrashReports, shared with the iPhone
      * and the PC). The system's own records add what Kotlin cannot catch: a freeze (ANR), a crash in the video

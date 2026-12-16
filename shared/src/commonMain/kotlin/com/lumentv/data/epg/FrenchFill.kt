@@ -36,6 +36,9 @@ class FrenchFill(private val now: Long, private val ends: Map<String, Long>) {
         }
     }
 
+    /** Whether the programmes of the French guide's channel [id] can be of use. */
+    fun wants(id: String): Boolean = keysOf(id).isNotEmpty()
+
     @PublishedApi internal fun keysOf(id: String): Set<String> = guideKeys[id]?.let { targets[it] }.orEmpty()
     @PublishedApi internal fun endOf(key: String): Long = ends[key] ?: 0
 

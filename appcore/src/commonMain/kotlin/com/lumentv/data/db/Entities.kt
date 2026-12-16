@@ -149,7 +149,9 @@ data class PrefEntity(
     val epgOverride: String? = null,
 )
 
-@Entity(tableName = "programs", indices = [Index("playlistId", "epgKey", "start"), Index("titleNorm"), Index("playlistId", "start")])
+// No index on titleNorm (until v8): its searches look inside the title, which an index does not help, and a guide of
+// 270 000 programmes was written and deleted much more slowly for it.
+@Entity(tableName = "programs", indices = [Index("playlistId", "epgKey", "start"), Index("playlistId", "start")])
 data class ProgramEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,
