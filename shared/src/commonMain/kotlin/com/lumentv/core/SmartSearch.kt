@@ -23,9 +23,26 @@ object SmartSearch {
             !french && (Featured.englishTag(title) ||
                 otherLang.containsMatchIn(title) && !otherLang.containsMatchIn(title.replace(englishMark, ""))))
         val compact: String = norm.replace(" ", "")
-        val words: List<String> = norm.split(' ').filter { it.isNotEmpty() }
-        private val wordCompacts = words.map { it }
-        internal fun firstLetters(): Set<Char> = (wordCompacts.mapNotNull { it.firstOrNull() } + listOfNotNull(compact.firstOrNull())).toSet()
+        // The words are read from [norm] when searched, not kept: two lists and a string per word for each of the
+        // 130 000 titles and channels of a big list were a fifth of a TV's memory.
+        /** Words of the title, made on demand (the rare typo search only). */
+        val words: List<String> get() = norm.split(' ').filter { it.isNotEmpty() }
+
+        /** One of the title's words starts with [prefix] (not empty). */
+        fun wordStarts(prefix: String): Boolean {
+            var i = 0
+            while (i < norm.length) {
+                if ((i == 0 || norm[i - 1] == ' ') && norm[i] != ' ' && norm.startsWith(prefix, i)) return true
+                i++
+            }
+            return false
+        }
+
+        internal fun hasWordStarting(c: Char): Boolean {
+            if (compact.firstOrNull() == c) return true
+            for (i in 1 until norm.length) if (norm[i - 1] == ' ' && norm[i] == c) return true
+            return false
+        }
     }
 
     /** A query prepared once per search. */
@@ -83,9 +100,9 @@ object SmartSearch {
         val level = when {
             e.norm == q.norm || e.compact == q.compact -> EXACT
             e.norm.startsWith(q.norm) || e.compact.startsWith(q.compact) -> START
-            e.words.any { it.startsWith(q.compact) } || e.norm.contains(" " + q.norm) -> WORD
+            e.wordStarts(q.compact) || e.norm.contains(" " + q.norm) -> WORD
             e.compact.contains(q.compact) -> INSIDE
-            q.words.size > 1 && q.words.all { w -> e.words.any { it.startsWith(w) } } -> ALL_WORDS
+            q.words.size > 1 && q.words.all { w -> e.wordStarts(w) } -> ALL_WORDS
             q.typos > 0 && close(q, e) -> CLOSE
             else -> return 0
         }
@@ -110,7 +127,7 @@ object SmartSearch {
     private fun close(q: Query, e: Entry<*>): Boolean {
         val first = q.compact[0]
         // A different first letter is rarely a typo: skip those titles (and most of the library) at once.
-        if (first !in e.firstLetters()) return false
+        if (!e.hasWordStarting(first)) return false
         val n = q.compact.length
         for (len in (n - 1)..(n + 1)) {
             if (len in 1..e.compact.length && distance(q.compact, e.compact.substring(0, len), q.typos) <= q.typos) return true

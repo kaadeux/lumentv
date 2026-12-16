@@ -42,7 +42,8 @@ class LibraryIndex(private val db: AppDatabase) {
         val t0 = nowMillis()
         val stored = withContext(IoDispatcher) { db.titles().of(pid, stamp) }
         val prepared = if (stored.isNotEmpty()) {
-            TitleIndex.Prepared(stored.filter { !it.series }.map { it.entry() }, stored.filter { it.series }.map { it.entry() })
+            val pool = HashMap<String, String>()
+            TitleIndex.Prepared(stored.filter { !it.series }.map { it.entry(pool) }, stored.filter { it.series }.map { it.entry(pool) })
         } else {
             prepare(pid).also { p -> save(pid, stamp, p) }
         }
@@ -59,11 +60,18 @@ class LibraryIndex(private val db: AppDatabase) {
      * cleaned on every core. 20 s on a TV one after the other, the Films rows waiting.
      */
     private suspend fun prepare(pid: Long): TitleIndex.Prepared = coroutineScope {
-        val movies = async(IoDispatcher) { db.vod().movieIndex(pid).map { it.lite() } }
-        val series = async(IoDispatcher) { db.vod().seriesIndex(pid).map { it.lite() } }
+        val movies = async(IoDispatcher) { shared(db.vod().movieIndex(pid).map { it.lite() }) }
+        val series = async(IoDispatcher) { shared(db.vod().seriesIndex(pid).map { it.lite() }) }
         val m = async { TitleIndex.prepareParallel(movies.await()) }
         val s = async { TitleIndex.prepareParallel(series.await()) }
         TitleIndex.Prepared(m.await(), s.await())
+    }
+
+    /** Each category, year and rating once in memory. */
+    private fun shared(list: List<VodLite>): List<VodLite> {
+        val pool = HashMap<String, String>()
+        fun String.one() = pool.getOrPut(this) { this }
+        return list.map { it.copy(category = it.category.one(), year = it.year?.one(), rating = it.rating?.one()) }
     }
 
     /** Kept for the next starts; not kept is no harm (prepared again then). */
@@ -86,6 +94,9 @@ class LibraryIndex(private val db: AppDatabase) {
         const val PREPARED = 7L // 7: the language of a category ("|FR| DRAME") too
     }
 
-    private fun TitleEntity.entry() =
-        SmartSearch.Entry(VodLite(vodId, uid, name, category, year, rating), norm, otherLanguage, english)
+    // The same category, year or rating once in memory, not once per title (77 000 copies of a few hundred strings).
+    private fun TitleEntity.entry(pool: HashMap<String, String>): SmartSearch.Entry<VodLite> {
+        fun String.shared() = pool.getOrPut(this) { this }
+        return SmartSearch.Entry(VodLite(vodId, uid, name, category.shared(), year?.shared(), rating?.shared()), norm, otherLanguage, english)
+    }
 }

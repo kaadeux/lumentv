@@ -25,14 +25,34 @@ open class TitleIndex(prepared: Prepared) {
     val movies: List<SmartSearch.Entry<VodLite>> = prepared.movies
     val series: List<SmartSearch.Entry<VodLite>> = prepared.series
     // From the prepared titles: each title cleaned once, not twice (the time of a big list on a TV).
-    private val moviesByTitle = this.movies.groupBy({ it.compact }, { it.item })
-    private val seriesByTitle = this.series.groupBy({ it.compact }, { it.item })
+    // A title with one copy (most of them) keeps the copy itself, not a list of one: 68 000 lists less on a big list.
+    private val moviesByTitle = byTitle(this.movies)
+    private val seriesByTitle = byTitle(this.series)
+
+    private fun byTitle(entries: List<SmartSearch.Entry<VodLite>>): HashMap<String, Any> {
+        val map = HashMap<String, Any>(entries.size)
+        for (e in entries) {
+            when (val old = map[e.compact]) {
+                null -> map[e.compact] = e.item
+                is VodLite -> map[e.compact] = arrayListOf(old, e.item)
+                else -> @Suppress("UNCHECKED_CAST") (old as ArrayList<VodLite>).add(e.item)
+            }
+        }
+        return map
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun HashMap<String, Any>.copies(key: String): List<VodLite> = when (val v = this[key]) {
+        null -> emptyList()
+        is VodLite -> listOf(v)
+        else -> v as List<VodLite>
+    }
 
     /** The playlist's copy of a TMDB title (in French when there is one, then subtitled, then other languages; the best quality first), or null. */
     fun find(series: Boolean, title: String, original: String, year: Int?, english: String = ""): VodLite? {
         val map = if (series) seriesByTitle else moviesByTitle
-        val candidates = (map[key(title)].orEmpty() + map[key(original)].orEmpty() +
-            (if (english.isBlank()) emptyList() else map[key(english)].orEmpty())).distinctBy { it.id }
+        val candidates = (map.copies(key(title)) + map.copies(key(original)) +
+            (if (english.isBlank()) emptyList() else map.copies(key(english)))).distinctBy { it.id }
         if (candidates.isEmpty()) return null
         val sameYear = candidates.filter { c -> val y = Featured.yearOf(c.year, c.name); y == null || year == null || kotlin.math.abs(y - year) <= 1 }
         return sameYear.minWithOrNull(compareBy({ SmartSearch.languageRank(it.name, it.category) }, { SmartSearch.qualityRank(it.name) }))
