@@ -15,3 +15,5 @@ fun createAppDatabase(path: String): AppDatabase =
 
 actual suspend fun <R> AppDatabase.transaction(block: suspend () -> R): R =
     useWriterConnection { it.immediateTransaction { block() } }
+
+actual fun AppDatabase.execInTransaction(sql: String) = Unit

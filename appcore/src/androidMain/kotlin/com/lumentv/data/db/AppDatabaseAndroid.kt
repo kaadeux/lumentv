@@ -12,3 +12,6 @@ fun createAppDatabase(context: Context): AppDatabase =
         .build()
 
 actual suspend fun <R> AppDatabase.transaction(block: suspend () -> R): R = withTransaction { block() }
+
+// Room runs the transaction's block on the thread holding the connection: the statement joins the transaction.
+actual fun AppDatabase.execInTransaction(sql: String) = openHelper.writableDatabase.execSQL(sql)

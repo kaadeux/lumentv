@@ -10,6 +10,8 @@ import com.lumentv.core.nowMillis
 import com.lumentv.core.openFile
 import com.lumentv.core.ungzipped
 import com.lumentv.data.db.transaction
+import com.lumentv.data.db.LIST_INDEXES
+import com.lumentv.data.db.execInTransaction
 import com.lumentv.core.FormatException
 import com.lumentv.core.HttpStatusException
 import com.lumentv.core.Redact
@@ -136,6 +138,9 @@ class PlaylistRepository(
         }
         step(p.id, "Enregistrement", 0.8f)
         db.transaction {
+            // Rows are written much faster without their indexes, made again once at the end (316 000 rows of a big
+            // list took 42 s on a TV, one index entry after another). Still one transaction: a failure keeps them.
+            LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
             db.channels().deleteFor(p.id)
             db.vod().deleteMovies(p.id)
             db.vod().deleteSeries(p.id)
@@ -145,6 +150,7 @@ class PlaylistRepository(
             result.movies.chunked(CHUNK).forEach { db.vod().insertMovies(it); saved(it.size) }
             result.series.chunked(CHUNK).forEach { db.vod().insertSeries(it); saved(it.size) }
             result.episodes.chunked(CHUNK).forEach { db.vod().insertEpisodes(it); saved(it.size) }
+            LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
             db.playlists().update(
                 p.copy(
                     lastRefresh = nowMillis(), lastError = null,
@@ -176,6 +182,9 @@ class PlaylistRepository(
         }
         step(p.id, "Enregistrement", 0.8f)
         times("enregistrement") { db.transaction {
+            // Rows are written much faster without their indexes, made again once at the end (316 000 rows of a big
+            // list took 42 s on a TV, one index entry after another). Still one transaction: a failure keeps them.
+            LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
             db.channels().deleteFor(p.id)
             db.vod().deleteMovies(p.id)
             db.vod().deleteSeries(p.id)
@@ -184,6 +193,7 @@ class PlaylistRepository(
             chRows.chunked(CHUNK).forEach { db.channels().insertAll(it); saved(it.size) }
             mvRows.chunked(CHUNK).forEach { db.vod().insertMovies(it); saved(it.size) }
             seRows.chunked(CHUNK).forEach { db.vod().insertSeries(it); saved(it.size) }
+            LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
             db.playlists().update(
                 p.copy(
                     lastRefresh = nowMillis(), lastError = null,

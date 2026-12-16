@@ -45,3 +45,28 @@ expect object AppDatabaseConstructor : RoomDatabaseConstructor<AppDatabase> {
 
 /** Runs [block] in one write transaction: everything or nothing. */
 expect suspend fun <R> AppDatabase.transaction(block: suspend () -> R): R
+
+/**
+ * Runs SQL Room has no DAO for (indexes dropped and made again around a big write), inside [transaction]. The iPhone
+ * leaves it out (its writer connection is not reachable from there): the write is only slower.
+ */
+expect fun AppDatabase.execInTransaction(sql: String)
+
+/** The indexes of the list's tables, as Room creates them (schemas/…/9.json): dropped while a list is written. */
+val LIST_INDEXES = listOf(
+    "index_channels_playlistId_groupName" to "CREATE INDEX IF NOT EXISTS `index_channels_playlistId_groupName` ON `channels` (`playlistId`, `groupName`)",
+    "index_channels_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_channels_playlistId_uid` ON `channels` (`playlistId`, `uid`)",
+    "index_channels_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_channels_nameNorm` ON `channels` (`nameNorm`)",
+    "index_movies_playlistId_category" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_category` ON `movies` (`playlistId`, `category`)",
+    "index_movies_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_uid` ON `movies` (`playlistId`, `uid`)",
+    "index_movies_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_movies_nameNorm` ON `movies` (`nameNorm`)",
+    "index_series_playlistId_category" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_category` ON `series` (`playlistId`, `category`)",
+    "index_series_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_uid` ON `series` (`playlistId`, `uid`)",
+    "index_series_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_series_nameNorm` ON `series` (`nameNorm`)",
+)
+
+/** The indexes of the programmes: dropped while an old guide is deleted. */
+val GUIDE_INDEXES = listOf(
+    "index_programs_playlistId_epgKey_start" to "CREATE INDEX IF NOT EXISTS `index_programs_playlistId_epgKey_start` ON `programs` (`playlistId`, `epgKey`, `start`)",
+    "index_programs_playlistId_start" to "CREATE INDEX IF NOT EXISTS `index_programs_playlistId_start` ON `programs` (`playlistId`, `start`)",
+)

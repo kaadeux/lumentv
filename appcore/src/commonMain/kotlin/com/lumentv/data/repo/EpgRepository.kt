@@ -6,6 +6,8 @@ import com.lumentv.core.XmlReader
 import com.lumentv.core.logWarn
 import com.lumentv.core.nowMillis
 import com.lumentv.data.db.transaction
+import com.lumentv.data.db.GUIDE_INDEXES
+import com.lumentv.data.db.execInTransaction
 import com.lumentv.core.Redact
 import com.lumentv.core.SecretBox
 import com.lumentv.core.channelKeyName
@@ -120,7 +122,11 @@ class EpgRepository(
                 .onFailure { logWarn(TAG, "guide français : ${Redact.text(it.toString())}") } // the provider's alone then
             staging.flush()
             db.transaction {
+                // The old guide (270 000 rows) went one index entry after another: 20 s on a TV. The indexes are made
+                // again at once; the screens read the guide as it was until the transaction ends.
+                GUIDE_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
                 db.epg().deleteProgramsUpTo(p.id, staging.before)
+                GUIDE_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
                 db.epg().deleteChannels(p.id)
                 epgChannels.distinctBy { it.epgKey to it.nameKey }.chunked(500).forEach { db.epg().insertChannels(it) }
                 db.playlists().update(db.playlists().get(p.id)!!.copy(lastEpgRefresh = nowMillis()))
