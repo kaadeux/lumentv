@@ -290,8 +290,17 @@ class Library(private val http: OkHttpClient) {
             return org.kxml2.io.KXmlParser().apply { setInput(input, null) }.asXmlReader()
         }
         // The provider's guide out of reach: the French channels have theirs all the same.
+        // Only the programmes of the list's channels are kept (by id or by name): a provider's guide of 9 000 channels
+        // and 276 000 programmes was read whole into memory before, most of it for channels the list does not have.
+        val wantedIds = c.channels.mapNotNullTo(HashSet()) { it.epgId?.lowercase()?.takeIf { id -> id.isNotBlank() } }
+        val wantedNames = c.channels.mapTo(HashSet()) { channelKeyName(it.name) }
+        val keep = HashSet<String>()
         runCatching { open(url, userAgent).use { raw ->
-            XmltvParser.parse(xml(raw), onChannel = { ch -> ch.names.forEach { n -> names.putIfAbsent(channelKeyName(n), ch.id.lowercase()) } }) { pr ->
+            XmltvParser.parse(xml(raw), onChannel = { ch ->
+                val key = ch.id.lowercase()
+                ch.names.forEach { n -> names.putIfAbsent(channelKeyName(n), key) }
+                if (key in wantedIds || ch.names.any { channelKeyName(it) in wantedNames }) keep += key
+            }, wants = { val key = it.lowercase(); key in keep || key in wantedIds }) { pr ->
                 if (pr.stop + shift < from || pr.start + shift > to) return@parse
                 progs.getOrPut(pr.channel.lowercase()) { ArrayList() } += Prog(pr.start + shift, pr.stop + shift, pr.title, pr.description)
             }
