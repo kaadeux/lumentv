@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.lumentv.AppGraph
 import com.lumentv.data.db.PlaylistEntity
 import com.lumentv.data.settings.Settings
-import com.lumentv.work.RefreshWorker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -131,11 +130,6 @@ class MainViewModel(val graph: AppGraph) : ViewModel() {
             val e = graph.epg.refresh(id)
             show(if (e.ok) "Guide TV : ${e.message}" else "Guide TV : ${e.message}")
         }
-        syncWorker()
-    }
-
-    fun syncWorker() = viewModelScope.launch {
-        RefreshWorker.sync(graph.appContext, graph.playlists.all().any { it.refreshHours > 0 })
     }
 
     class Factory(private val graph: AppGraph) : androidx.lifecycle.ViewModelProvider.Factory {

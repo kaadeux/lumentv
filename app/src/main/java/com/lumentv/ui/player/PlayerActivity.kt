@@ -226,46 +226,35 @@ private fun PlayerScreen(vm: PlayerViewModel, c: PlayerController, inPip: Boolea
         }
     }
     LaunchedEffect(state.ended) { if (state.ended && !vm.onEnded() && !live) onExit() }
+    // A copy this device cannot decode (the sound of some 4K files): the next copy of the title, same place.
+    LaunchedEffect(state.decodeFailed) { if (state.decodeFailed) vm.tryOtherCopy() }
 
     // Series: "skip recap / intro" at the start, "next episode" as soon as the end credits begin.
     val markers = remember { SeriesMarkers(context) }
     val seriesKey = vm.seriesUid.takeIf { vm.mode == Mode.EPISODE }
     var skipped by remember(vm.subtitle) { mutableStateOf(false) }
     var nextDismissed by remember(vm.subtitle) { mutableStateOf(false) }
-    var learnIntroAt by remember { mutableLongStateOf(0L) }
-    val introEnd = seriesKey?.let { markers.introEnd(it) } ?: 0L
     var skippedRecap by remember(vm.subtitle) { mutableStateOf(false) }
     val seg = vm.segments?.takeIf { it.known }
-    // Known segments (TheIntroDB): two distinct buttons, each only while its part plays (recap, a scene, then the intro).
+    // Only real timestamps (the intro databases): two distinct buttons, each only while its part plays (recap, a scene,
+    // then the intro). Nothing known, no button: the guessed one (first 6 minutes, a blind 85 s jump) showed on series
+    // without any intro (Campus Drivers, 2026-12).
     val inRecap = seg?.recap?.let { position in it && it.last - position > 3_000 } == true && !skippedRecap
     val inIntro = seg?.intro?.let { position in (it.first - 3_000)..it.last && it.last - position > 3_000 } == true && !skipped
-    val showSkip = seriesKey != null && state.playing && state.error == null && (if (seg != null) inRecap || inIntro
-        else !skipped && position in 3_000L until (if (introEnd > 0) introEnd - 2_000 else SeriesMarkers.DEFAULT_INTRO_WINDOW))
-    val skipLabel = when { seg == null -> "Passer le récap / l'intro"; inRecap -> "Passer le récap"; else -> "Passer l'intro" }
+    val showSkip = seriesKey != null && state.playing && state.error == null && seg != null && (inRecap || inIntro)
+    val skipLabel = if (inRecap) "Passer le récap" else "Passer l'intro"
     val credits = seriesKey?.let { markers.creditsLength(it) }?.takeIf { it > 0 } ?: SeriesMarkers.defaultCredits(duration)
     val remaining = duration - position
     val creditsStart = vm.segments?.credits?.first?.takeIf { it in 60_000 until duration }
     val showNext = seriesKey != null && vm.nextEpisode != null && !nextDismissed && duration > 120_000 &&
         (if (creditsStart != null) position >= creditsStart && remaining > 0 else remaining in 1..credits)
     fun skipIntro() {
-        if (seg != null) {
-            if (inRecap) { skippedRecap = true; c.player.seekTo(seg.recap!!.last + 1) } else if (inIntro) { skipped = true; c.player.seekTo(seg.intro!!.last + 1) }
-            return
-        }
-        skipped = true
-        c.player.seekTo(if (introEnd > 0) introEnd else position + SeriesMarkers.DEFAULT_SKIP)
-        // Whatever the viewer corrects with Left / Right in the next 15 s becomes this series' intro end.
-        learnIntroAt = System.currentTimeMillis() + 15_000
+        seg ?: return
+        if (inRecap) { skippedRecap = true; c.player.seekTo(seg.recap!!.last + 1) } else if (inIntro) { skipped = true; c.player.seekTo(seg.intro!!.last + 1) }
     }
     fun playNext() {
         if (seriesKey != null && remaining > 0) markers.setCreditsLength(seriesKey, remaining)
         vm.nextEpisode?.let { vm.playEpisode(it) }
-    }
-    LaunchedEffect(tick) {
-        if (learnIntroAt in 1..System.currentTimeMillis()) {
-            seriesKey?.let { markers.setIntroEnd(it, c.player.currentPosition - 15_000) }
-            learnIntroAt = 0
-        }
     }
     LaunchedEffect(vm.index, vm.mode) { showInfo() }
     // Automatic quality (live): two stalls within two minutes, or one long stall, play the channel one quality lower;

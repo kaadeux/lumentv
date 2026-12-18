@@ -162,7 +162,8 @@ internal fun SeriesHome(core: AppCore, p: PlaylistEntity, player: VideoPlayer, o
 internal fun playMovie(core: AppCore, player: VideoPlayer, scope: kotlinx.coroutines.CoroutineScope, row: MovieRow) = scope.launch {
     val m = row.m
     val key = LibraryRepository.key(HistoryKind.MOVIE, m.playlistId, m.uid)
-    val h = core.library.history(key)
+    // Where the title was left, whichever copy (4K, VF…) was watched.
+    val h = core.library.movieHistory(m.playlistId, core.library.movieCopies(m.playlistId, m.uid))
     val from = h?.takeIf { it.durationMs > 0 && it.positionMs in 60_000 until (it.durationMs * 0.95).toLong() }?.positionMs ?: 0
     play(core, player, core.resolver.movie(m), Featured.shortTitle(m.name), Featured.versionLabel(m.name).takeIf { it != "Version" }, from, m.playlistId) { pos, dur ->
         scope.launch {

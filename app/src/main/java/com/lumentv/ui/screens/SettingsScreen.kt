@@ -47,7 +47,6 @@ fun SettingsScreen(vm: MainViewModel) {
     var restorePicker by remember { mutableStateOf(false) }
     val backupFile = remember { File(context.getExternalFilesDir(null), "lumen-sauvegarde.json") }
     // The background reload follows each list's choice (set in the shared page).
-    LaunchedEffect(playlists?.map { it.id to it.refreshHours }) { vm.syncWorker() }
     val stats by produceState("", playlists) {
         val g = vm.graph
         value = "${g.db.channels().observeTotal().first()} chaînes · ${g.db.vod().observeMovieTotal().first()} films · " +

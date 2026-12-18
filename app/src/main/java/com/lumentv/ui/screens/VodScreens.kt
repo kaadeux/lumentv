@@ -154,6 +154,10 @@ fun MoviesScreen(vm: MainViewModel) {
         value = when (cat) { RECENT -> vm.graph.library.recentMovies(p.id); ALL -> vm.graph.library.movies(p.id, null); else -> vm.graph.library.movies(p.id, cat) }
     }
     val progress = remember(history) { history.filter { it.kind == HistoryKind.MOVIE }.associateBy { it.uid } }
+    // One title whatever its copy: a film started in 4K shows its progress on the French copy too (same title and year).
+    fun titleOf(name: String) = com.lumentv.core.Featured.baseTitle(name) + "|" + com.lumentv.core.Featured.yearOf(null, name)
+    val byTitle = remember(progress) { HashMap<String, HistoryEntity>().also { m -> progress.values.forEach { h -> val k = titleOf(h.title); if ((m[k]?.watchedAt ?: -1) < h.watchedAt) m[k] = h } } }
+    fun progressOf(r: MovieRow) = progress[r.m.uid] ?: byTitle[titleOf(r.m.name)]
     var filter by androidx.compose.runtime.saveable.rememberSaveable(p.id, cat) { mutableStateOf("") }
     val movieGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     TopOnChange(movieGrid, cat)
@@ -185,7 +189,7 @@ fun MoviesScreen(vm: MainViewModel) {
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     open?.let { o ->
         pages.SaveableStateProvider("seeall") { SeeAllPage(vm, o) { r, mod ->
-            val h = progress[r.m.uid]?.takeIf { it.playlistId == p.id }
+            val h = progressOf(r)?.takeIf { it.playlistId == p.id }
             PosterTile(com.lumentv.core.Featured.shortTitle(r.m.name), r.m.poster, com.lumentv.core.Featured.posterLine(r.m.year, r.m.rating, r.m.name),
                 h?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else null }, r.isFavorite,
                 onClick = { vm.openFrom("m:" + r.m.uid, Screen.MovieDetail(p.id, r.m.uid)) },
@@ -200,7 +204,7 @@ fun MoviesScreen(vm: MainViewModel) {
         val catRows = cats.orEmpty().filter { !com.lumentv.core.Featured.foreign("", it.category) }.take(10)
         val rows = buildList {
             if (resume.isNotEmpty()) add(HomeRow("resume", "Reprendre la lecture", resume.map { r -> resumeTile(vm, r, false) { forget = r } }))
-            shelves.distinctBy { it.title }.forEach { sh -> add(HomeRow("shelf:" + sh.title, sh.title, sh.items.map { movieTile(vm, "f:" + sh.title, it, progress[it.m.uid]?.takeIf { h -> h.durationMs > 0 && com.lumentv.core.Resume.movieToResume(h.positionMs, h.durationMs) }?.let { h -> h.positionMs.toFloat() / h.durationMs }) },
+            shelves.distinctBy { it.title }.forEach { sh -> add(HomeRow("shelf:" + sh.title, sh.title, sh.items.map { movieTile(vm, "f:" + sh.title, it, progressOf(it)?.takeIf { h -> h.durationMs > 0 && com.lumentv.core.Resume.movieToResume(h.positionMs, h.durationMs) }?.let { h -> h.positionMs.toFloat() / h.durationMs }) },
                 if (sh.canSeeAll()) ({ openSeeAll(sh) }) else null)) }
             catRows.forEach { c ->
                 val items = memoState(vm, "cat:m:${p.id}:${c.category}", p.id, p.lastRefresh, changes, c.category) { vm.graph.library.categoryMovies(p.id, c.category) }
@@ -236,7 +240,7 @@ fun MoviesScreen(vm: MainViewModel) {
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 10.dp, bottom = 20.dp, start = 6.dp, end = 6.dp),
                 modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.m.id }) { r ->
-                    val h = progress[r.m.uid]?.takeIf { it.playlistId == p.id }
+                    val h = progressOf(r)?.takeIf { it.playlistId == p.id }
                     PosterTile(com.lumentv.core.Featured.shortTitle(r.m.name), r.m.poster, com.lumentv.core.Featured.posterLine(r.m.year, r.m.rating, r.m.name),
                         h?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else null }, r.isFavorite,
                         onClick = { vm.openFrom("m:" + r.m.uid, Screen.MovieDetail(p.id, r.m.uid)) },
@@ -400,7 +404,9 @@ fun SeriesDetailScreen(vm: MainViewModel, playlistId: Long, uid0: String) {
     val eps = episodes
     val seasons = eps?.map { it.season }?.distinct()?.sorted().orEmpty()
     var season by remember(seasons) { mutableStateOf(seasons.firstOrNull() ?: 1) }
-    val progress = remember(history) { history.filter { it.kind == HistoryKind.EPISODE && it.parentUid == uid }.associateBy { it.uid } }
+    // One title whatever its copy: an episode watched in the 4K copy is watched in the French one, same season and number.
+    val copies = remember(versions, uid) { (versions.map { it.s.uid } + uid).distinct() }
+    val progress = remember(history, copies, eps) { LibraryRepository.copyProgress(history, copies.toHashSet(), eps) }
     // Watched = played to the end (same rule as the PC); "Marquer comme vu" writes such an entry, "non vu" removes it.
     fun watched(e: EpisodeEntity) = progress[e.uid]?.let { com.lumentv.core.Resume.watched(it.positionMs, it.durationMs) } == true
     fun markWatched(list: List<EpisodeEntity>, on: Boolean) = scope.launch {
@@ -408,7 +414,7 @@ fun SeriesDetailScreen(vm: MainViewModel, playlistId: Long, uid0: String) {
         val now = (progress.values.minOfOrNull { it.watchedAt } ?: System.currentTimeMillis()) - list.size
         list.forEachIndexed { i, e ->
             val key = LibraryRepository.key(HistoryKind.EPISODE, playlistId, e.uid)
-            if (!on) vm.graph.library.deleteHistory(key)
+            if (!on) vm.graph.library.forgetEpisode(playlistId, copies, e)
             else {
                 val dur = (e.durationSecs * 1000L).coerceAtLeast(1)
                 vm.graph.library.record(HistoryEntity(key, HistoryKind.EPISODE, playlistId, e.uid, series?.s?.name ?: e.title,
@@ -435,9 +441,9 @@ fun SeriesDetailScreen(vm: MainViewModel, playlistId: Long, uid0: String) {
     }, onDismiss = { versionMenu = false }, subtitle = "La même série en plusieurs langues ou qualités")
     val onVersions: (() -> Unit)? = if (versions.size > 1) ({ versionMenu = true }) else null
     val phone = com.lumentv.ui.LocalPhone.current
-    if (!phone) SeriesDetailTv(vm, playlistId, uid, s, eps, error, seasons, season, { season = it }, progress, ::watched,
+    if (!phone) SeriesDetailTv(vm, playlistId, uid, copies, s, eps, error, seasons, season, { season = it }, progress, ::watched,
         { l, on -> markWatched(l, on) }, { epMenu = it }, onVersions)
-    else PhoneSeriesDetail(vm, playlistId, uid, s, eps, error, seasons, season, { season = it }, progress, ::watched,
+    else PhoneSeriesDetail(vm, playlistId, uid, copies, s, eps, error, seasons, season, { season = it }, progress, ::watched,
         { l, on -> markWatched(l, on) }, { epMenu = it }, onVersions)
 }
 
@@ -775,14 +781,17 @@ private fun MovieDetailTv(vm: MainViewModel, playlistId: Long, startUid: String)
     val info by produceState(vm.graph.artwork.cached(m.m), m.m.id) { value = vm.graph.artwork.movie(m.m) }
     val versions by produceState(emptyList<MovieRow>(), m.m.id) { value = vm.graph.library.versions(m.m) }
     var versionMenu by remember { mutableStateOf(false) }
-    val h: HistoryEntity? = history.firstOrNull { it.key == LibraryRepository.key(HistoryKind.MOVIE, playlistId, uid) }
+    // One title whatever its copy: where it was left and its rating, in whichever copy (4K, VF…).
+    val copies = remember(versions, uid) { (versions.map { it.m.uid } + uid).distinct() }
+    val copyKeys = remember(copies) { copies.mapTo(HashSet()) { LibraryRepository.key(HistoryKind.MOVIE, playlistId, it) } }
+    val h: HistoryEntity? = history.filter { it.key in copyKeys }.maxByOrNull { it.watchedAt }
     val resumable = h != null && h.positionMs > 30_000 && (h.durationMs == 0L || h.positionMs < h.durationMs * 0.95)
     val transfers by vm.graph.transfers.observe().collectAsStateWithLifecycle(emptyList())
     val dl = transfers.firstOrNull { it.kind == com.lumentv.data.db.TransferKind.DOWNLOAD && it.playlistId == playlistId && it.refUid == uid }
     val focus = remember { FocusRequester() }
     ScreenBackdrop(info?.backdrop ?: m.m.poster)
     val ratings by vm.graph.library.observeRatings().collectAsStateWithLifecycle(emptyList())
-    val myStars = ratings.firstOrNull { it.key == LibraryRepository.key(HistoryKind.MOVIE, playlistId, uid) }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, HistoryKind.MOVIE, playlistId, copies)
     val buttons = com.lumentv.ui.components.rememberFocusMemory()
 
     // The summary is cut to fit: a button shows it in full, only when it is cut.
@@ -828,7 +837,7 @@ private fun MovieDetailTv(vm: MainViewModel, playlistId: Long, startUid: String)
         }
         // A film started or watched can be rated (and the rating changed at any time).
         if (h != null || myStars > 0) com.lumentv.ui.components.StarRating(myStars, if (myStars > 0) "Votre note" else "Notez ce film",
-            { n -> scope.launch { vm.graph.library.rate(HistoryKind.MOVIE, playlistId, uid, n, m.m.name.substringBefore(" (").trim(), m.m.poster)
+            { n -> scope.launch { vm.graph.library.rate(HistoryKind.MOVIE, playlistId, uid, n, m.m.name.substringBefore(" (").trim(), m.m.poster, copies)
                 vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } }, Modifier.padding(top = 16.dp))
         t?.makers?.takeIf { it.isNotEmpty() }?.let { Text("Réalisation : " + it.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, modifier = Modifier.padding(top = 14.dp)) }
         t?.cast?.takeIf { it.isNotEmpty() }?.let { Text("Avec : " + it.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -844,7 +853,7 @@ private fun MovieDetailTv(vm: MainViewModel, playlistId: Long, startUid: String)
 /** A series' page on the TV: picture behind, details, buttons, the seasons, then its episodes as wide cards. */
 @Composable
 private fun SeriesDetailTv(
-    vm: MainViewModel, playlistId: Long, uid: String, s: SeriesRow, eps: List<EpisodeEntity>?, error: String?, seasons: List<Int>, season: Int,
+    vm: MainViewModel, playlistId: Long, uid: String, copies: List<String>, s: SeriesRow, eps: List<EpisodeEntity>?, error: String?, seasons: List<Int>, season: Int,
     onSeason: (Int) -> Unit, progress: Map<String, HistoryEntity>, watched: (EpisodeEntity) -> Boolean, markWatched: (List<EpisodeEntity>, Boolean) -> Unit,
     onMenu: (EpisodeEntity) -> Unit, onVersions: (() -> Unit)? = null,
 ) {
@@ -853,7 +862,7 @@ private fun SeriesDetailTv(
     val focus = remember { FocusRequester() }
     ScreenBackdrop(s.s.backdrop ?: s.s.cover)
     val ratings by vm.graph.library.observeRatings().collectAsStateWithLifecycle(emptyList())
-    val myStars = ratings.firstOrNull { it.key == LibraryRepository.key("se", playlistId, uid) }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, "se", playlistId, copies)
     val buttons = com.lumentv.ui.components.rememberFocusMemory()
     val seasonMemory = com.lumentv.ui.components.rememberFocusMemory()
     val episodeMemory = com.lumentv.ui.components.rememberFocusMemory()
@@ -900,7 +909,7 @@ private fun SeriesDetailTv(
         }
         // A series of which an episode was watched can be rated.
         if (!low && (progress.isNotEmpty() || myStars > 0)) com.lumentv.ui.components.StarRating(myStars, if (myStars > 0) "Votre note" else "Notez cette série",
-            { n -> scope.launch { vm.graph.library.rate("se", playlistId, uid, n, s.s.name, s.s.cover); vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } },
+            { n -> scope.launch { vm.graph.library.rate("se", playlistId, uid, n, s.s.name, s.s.cover, copies); vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } },
             Modifier.padding(top = 8.dp))
         Column(Modifier.weight(1f).onFocusChanged { low = it.hasFocus }) {
         if (seasons.size > 1) Row(Modifier.padding(top = 10.dp).glassPill().padding(4.dp)) {

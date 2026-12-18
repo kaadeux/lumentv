@@ -151,9 +151,18 @@ class LumenApp : Application(), ImageLoaderFactory {
             runCatching { com.lumentv.data.TmdbHttp.trimCache(graph.tmdbHttp) }
         }
         graph.appScope.launch {
-            val auto = graph.playlists.all().any { it.refreshHours > 0 }
-            RefreshWorker.sync(this@LumenApp, auto)
+            // The hourly background reload of earlier versions is gone: lists reload only when the app is opened.
+            RefreshWorker.cancel(this@LumenApp)
             com.lumentv.phone.AutoRefresh.start(graph.core)
+            // Back from the background: the lists that are due (never while a stream plays). Lifecycle wants the main thread.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+                    private var first = true
+                    override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                        if (first) first = false else com.lumentv.phone.AutoRefresh.appReturned(graph.core)
+                    }
+                })
+            }
             graph.transfers.resumePending()
             val s = graph.settings.current()
             // The list in use: a list removed since would have its (empty) index built instead of the real one.

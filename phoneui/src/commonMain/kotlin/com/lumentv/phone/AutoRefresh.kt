@@ -7,21 +7,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
 /**
- * The periodic reload, on every Android device and the iPhone: the list once its period has passed (its
- * "Rechargement auto", every 24 h by default), the guide when it is older than [GUIDE_MS] or was cleared. Asked at
- * start, when the app comes back to the foreground, every half hour while it stays open, and by RefreshWorker on
- * Android. The guide has its own date: a list reloaded alone, or a guide that failed, does not leave it out of date.
+ * The reload of the lists and guides, on every Android device and the iPhone: a list once its period has passed (its
+ * "Rechargement auto", every 24 h by default), the guide when it is older than [GUIDE_MS] or was cleared. Only when the
+ * app is opened ([start]) or brought back from the background ([appReturned]), never while a stream plays: a reload in
+ * the background during an episode made the TV freeze (2026-12). Period 12 h, app opened 10 h later: nothing; 13 h
+ * later: the list is reloaded. The guide has its own date: a list reloaded alone, or a guide that failed, does not
+ * leave it out of date.
  */
 object AutoRefresh {
     private const val HOUR = 3_600_000L
     private const val GUIDE_MS = 12 * HOUR
     private val running = Mutex()
     private var started = false
+    private var core: AppCore? = null
+    /** Players open now (full screen, preview, mini player): a return to the app waits for them to close. */
+    private var players = 0
+    private var pending = false
 
     fun start(core: AppCore) {
         if (started) return
         started = true
-        core.scope.launch { while (true) { check(core); delay(30 * 60_000L) } }
+        this.core = core
+        core.scope.launch { check(core) }
         // Whose device a crash report comes from: the profile signed in, and this device's id.
         com.lumentv.core.CrashReports.deviceId = core.platform.deviceId
         core.scope.launch { core.profile.state.collect { com.lumentv.core.CrashReports.profile = it.name.orEmpty() } }
@@ -41,7 +48,18 @@ object AutoRefresh {
         core.library.prewarmSearch(pid, core.epg, core.index)
     }
 
-    fun checkNow(core: AppCore) { core.scope.launch { check(core) } }
+    /** The app comes back from the background: the lists that are due, once no stream plays any more. */
+    fun appReturned(core: AppCore) {
+        if (players > 0) pending = true else core.scope.launch { check(core) }
+    }
+
+    /** Called on the main thread by each player when it is built and when it is released. */
+    fun playerOpened() { players++ }
+
+    fun playerClosed() {
+        players = (players - 1).coerceAtLeast(0)
+        if (players == 0 && pending) { pending = false; core?.let { c -> c.scope.launch { check(c) } } }
+    }
 
     suspend fun check(core: AppCore) {
         if (!running.tryLock()) return

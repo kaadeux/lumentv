@@ -206,6 +206,14 @@ interface VodDao {
     @Query("SELECT * FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid ORDER BY season, episode, id")
     suspend fun episodes(pid: Long, seriesUid: String): List<EpisodeEntity>
 
+    /** The last episode of a series: its numbers only (no title, summary or picture read). */
+    @Query("SELECT season, episode FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid ORDER BY season DESC, episode DESC LIMIT 1")
+    suspend fun lastEpisode(pid: Long, seriesUid: String): EpisodeNumber?
+
+    /** The seasons of the episodes after S[season]E[episode], one number per episode. */
+    @Query("SELECT season FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid AND (season > :season OR (season = :season AND episode > :episode))")
+    suspend fun seasonsAfter(pid: Long, seriesUid: String, season: Int, episode: Int): List<Int>
+
     @Query("SELECT * FROM episodes WHERE nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(nameNorm) LIMIT :limit")
     suspend fun searchEpisodes(q: String, limit: Int): List<EpisodeEntity>
 
@@ -317,6 +325,22 @@ interface HistoryDao {
 
     @Query("DELETE FROM history WHERE playlistId = :pid")
     suspend fun deleteFor(pid: Long)
+
+    /** The episodes watched of a series, in all its copies ([seriesUids]). */
+    @Query("SELECT * FROM history WHERE playlistId = :pid AND kind = 'ep' AND parentUid IN (:seriesUids)")
+    suspend fun episodesOf(pid: Long, seriesUids: List<String>): List<HistoryEntity>
+
+    @Query("SELECT * FROM history WHERE `key` IN (:keys)")
+    suspend fun getAll(keys: List<String>): List<HistoryEntity>
+
+    @Query("SELECT * FROM series_seen WHERE `key` = :key")
+    suspend fun seen(key: String): SeriesSeenEntity?
+
+    @Upsert
+    suspend fun saveSeen(s: SeriesSeenEntity)
+
+    @Query("DELETE FROM series_seen")
+    suspend fun clearSeen()
 }
 
 @Dao

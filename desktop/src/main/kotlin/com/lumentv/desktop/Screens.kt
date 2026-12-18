@@ -97,15 +97,17 @@ private fun AppState.lowerVariants(p: com.lumentv.sync.SyncPlaylist, c: Ch): Lis
 
 fun AppState.playMovie(m: Mv, fromStart: Boolean = false) {
     val p = active ?: return
-    val start = if (fromStart) 0 else progress(Kind.MOVIE, m.uid)?.let { if (it.durationMs > 0 && it.positionMs > it.durationMs - 120_000) 0 else it.positionMs } ?: 0
+    val start = if (fromStart) 0 else movieProgress(movieCopies(m))?.let { if (it.durationMs > 0 && it.positionMs > it.durationMs - 120_000) 0 else it.positionMs } ?: 0
     PlayerWindow.open(this, PlayItem(Kind.MOVIE, m.uid, m.name, m.year, m.poster, null, library.movieUrl(p, m), live = false, startMs = start, userAgent = p.ua))
 }
 
-fun AppState.episodeItem(s: Se, eps: List<Ep>, i: Int, fromStart: Boolean = false): PlayItem {
+/** [prog]: the series' progress by episode, all copies together (episodeProgress), when the caller has it. */
+fun AppState.episodeItem(s: Se, eps: List<Ep>, i: Int, fromStart: Boolean = false, prog: Map<String, com.lumentv.sync.SyncHistory>? = null): PlayItem {
     val p = active!!
     val tmdb = s.tmdb ?: catalog?.series?.firstOrNull { it.uid == s.uid }?.tmdb
     val e = eps[i]
-    val start = if (fromStart) 0 else progress(Kind.EPISODE, e.uid)?.let { if (it.durationMs > 0 && it.positionMs > it.durationMs - 120_000) 0 else it.positionMs } ?: 0
+    // Where the episode was left, in whichever copy of the series it was watched.
+    val start = if (fromStart) 0 else (prog ?: episodeProgress(seriesCopies(s), eps))[e.uid]?.let { if (it.durationMs > 0 && it.positionMs > it.durationMs - 120_000) 0 else it.positionMs } ?: 0
     return PlayItem(Kind.EPISODE, e.uid, s.name, "S${e.season} E${e.episode} · ${e.title}", s.cover, s.uid, library.episodeUrl(p, e), live = false,
         startMs = start, userAgent = p.ua, tmdb = tmdb, season = e.season, episode = e.episode, next = if (i + 1 < eps.size) ({ episodeItem(s, eps, i + 1, fromStart = true) }) else null)
 }

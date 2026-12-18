@@ -47,8 +47,8 @@ class DiscoverInput(
     /** The TMDB id of a playlist title (the provider's, or found by title and year), cached by the caller. */
     val link: suspend (VodLite) -> String?,
     /**
-     * Series: those the viewer follows that have episodes after the last one watched, newest first ("Nouveaux
-     * épisodes de vos séries"). Null: not known on this app.
+     * Series: those the viewer watched that got new episodes since, newest first ("Nouveaux épisodes de vos
+     * séries"). Null: not known on this app.
      */
     val newEpisodes: (suspend () -> List<Pair<VodLite, String>>)? = null,
 )

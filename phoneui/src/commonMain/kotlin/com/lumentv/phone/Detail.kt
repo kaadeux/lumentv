@@ -105,9 +105,12 @@ internal fun MoviePage(core: AppCore, row: MovieRow, player: VideoPlayer) {
     }
     val m = current.m
     val key = LibraryRepository.key(HistoryKind.MOVIE, m.playlistId, m.uid)
-    val h = history.firstOrNull { it.key == key }
+    // One title whatever its copy: where it was left and its rating, in whichever copy (4K, VF…).
+    val copies = remember(versions, row.m.uid) { (versions.map { it.m.uid } + row.m.uid).distinct() }
+    val copyKeys = remember(copies) { copies.mapTo(HashSet()) { LibraryRepository.key(HistoryKind.MOVIE, m.playlistId, it) } }
+    val h = history.filter { it.key in copyKeys }.maxByOrNull { it.watchedAt }
     val resumable = h != null && h.positionMs > 30_000 && (h.durationMs == 0L || h.positionMs < h.durationMs * 0.95)
-    val myStars = ratings.firstOrNull { it.key == key }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, HistoryKind.MOVIE, m.playlistId, copies)
     val info by produceState(core.artwork.cached(m), m.id) { value = core.artwork.movie(m) }
     val year = Featured.yearOf(m.year ?: info?.releaseDate, m.name)
     val t = tmdbInfo(core, m.name, false, info?.tmdb, year)
@@ -167,7 +170,7 @@ internal fun MoviePage(core: AppCore, row: MovieRow, player: VideoPlayer) {
         item(key = "about") {
             Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 if (h != null || myStars > 0) StarRating(myStars, if (myStars > 0) "Votre note" else "Notez ce film", Modifier.padding(bottom = 10.dp)) { n ->
-                    scope.launch { core.library.rate(HistoryKind.MOVIE, m.playlistId, m.uid, n, Featured.shortTitle(m.name), m.poster) }
+                    scope.launch { core.library.rate(HistoryKind.MOVIE, m.playlistId, m.uid, n, Featured.shortTitle(m.name), m.poster, copies) }
                 }
                 ExpandableText(t?.overview ?: info?.plot ?: "Aucun résumé disponible.", 4)
                 People(t, "Réalisation")
@@ -206,7 +209,7 @@ internal fun SeriesPage(core: AppCore, p: PlaylistEntity, row: SeriesRow, player
     val all = versions ?: return
     val picked = chosen ?: all.firstOrNull() ?: row
     androidx.compose.runtime.key(picked.s.uid) {
-        SeriesCopy(core, p, picked, player, if (all.size > 1) ({ versionMenu = true }) else null)
+        SeriesCopy(core, p, picked, (all.map { it.s.uid } + picked.s.uid).distinct(), player, if (all.size > 1) ({ versionMenu = true }) else null)
     }
     if (versionMenu) Options("Version", "La même série en plusieurs langues ou qualités", all.zip(Featured.versionLabels(all.map { it.s.name to it.s.category })).map { (v, label) ->
         Option(label + (Featured.rating(v.s.rating)?.let { "  ·  ★ $it" } ?: ""), checked = v.s.uid == picked.s.uid) { chosen = v }
@@ -214,7 +217,7 @@ internal fun SeriesPage(core: AppCore, p: PlaylistEntity, row: SeriesRow, player
 }
 
 @Composable
-private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player: VideoPlayer, onVersions: (() -> Unit)?) {
+private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, copies: List<String>, player: VideoPlayer, onVersions: (() -> Unit)?) {
     val changes by core.library.changes.collectAsState()
     val series by produceState(row, row.s.uid, changes) { value = core.library.seriesByUid(row.s.playlistId, row.s.uid) ?: row }
     val s = series.s
@@ -227,7 +230,8 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
     }
     val history by core.library.observeHistory(600).collectAsState(emptyList())
     val ratings by core.library.observeRatings().collectAsState(emptyList())
-    val progress = remember(history) { history.filter { it.kind == HistoryKind.EPISODE && it.parentUid == s.uid }.associateBy { it.uid } }
+    // One title whatever its copy: an episode watched in the 4K copy is watched in this one, same season and number.
+    val progress = remember(history, copies, episodes) { LibraryRepository.copyProgress(history, copies.toHashSet(), episodes) }
     fun watched(e: EpisodeEntity) = progress[e.uid]?.let { Resume.watched(it.positionMs, it.durationMs) } == true
     val eps = episodes
     val seasons = eps?.map { it.season }?.distinct()?.sorted().orEmpty()
@@ -235,7 +239,7 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
     var picked by remember(s.id) { mutableStateOf<Int?>(null) }
     val season = picked ?: next?.first?.season ?: seasons.firstOrNull() ?: 1
     val inSeason = eps?.filter { it.season == season }.orEmpty()
-    val myStars = ratings.firstOrNull { it.key == LibraryRepository.key("se", s.playlistId, s.uid) }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, "se", s.playlistId, copies)
     val t = tmdbInfo(core, s.name, true, s.tmdb, Featured.year(s.year))
     var menu by remember { mutableStateOf<EpisodeEntity?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -266,7 +270,7 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
                 // The episode before resumes where it was left; the next one starts at the beginning.
                 onPrevious = before?.let { b -> {
                     core.scope.launch {
-                        val h = core.library.history(LibraryRepository.key(HistoryKind.EPISODE, b.playlistId, b.uid))
+                        val h = core.library.episodeHistory(b.playlistId, copies, b)
                         start(b, h?.takeIf { it.durationMs > 0 && it.positionMs < it.durationMs * 0.95 }?.positionMs ?: 0)
                     }
                 } },
@@ -283,7 +287,7 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
         val now = (progress.values.minOfOrNull { it.watchedAt } ?: nowMillis()) - list.size
         list.forEachIndexed { i, e ->
             val key = LibraryRepository.key(HistoryKind.EPISODE, s.playlistId, e.uid)
-            if (!on) core.library.deleteHistory(key)
+            if (!on) core.library.forgetEpisode(s.playlistId, copies, e)
             else {
                 val dur = (e.durationSecs * 1000L).coerceAtLeast(1)
                 core.library.record(HistoryEntity(key, HistoryKind.EPISODE, s.playlistId, e.uid, s.name, "S${e.season} E${e.episode} · ${e.title}",
@@ -318,7 +322,7 @@ private fun SeriesCopy(core: AppCore, p: PlaylistEntity, row: SeriesRow, player:
         item(key = "about") {
             Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 if (progress.isNotEmpty() || myStars > 0) StarRating(myStars, if (myStars > 0) "Votre note" else "Notez cette série", Modifier.padding(bottom = 10.dp)) { n ->
-                    scope.launch { core.library.rate("se", s.playlistId, s.uid, n, Featured.shortTitle(s.name), s.cover) }
+                    scope.launch { core.library.rate("se", s.playlistId, s.uid, n, Featured.shortTitle(s.name), s.cover, copies) }
                 }
                 (t?.overview ?: s.plot)?.takeIf { it.isNotBlank() }?.let { ExpandableText(it, 3) }
                 People(t, "Créée par")

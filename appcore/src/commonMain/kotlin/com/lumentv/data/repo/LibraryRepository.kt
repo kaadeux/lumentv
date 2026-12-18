@@ -7,6 +7,7 @@ import com.lumentv.data.db.AppDatabase
 import com.lumentv.data.db.ChannelRow
 import com.lumentv.data.db.EpisodeEntity
 import com.lumentv.data.db.HistoryEntity
+import com.lumentv.data.db.HistoryKind
 import com.lumentv.data.db.MovieRow
 import com.lumentv.data.db.PrefEntity
 import com.lumentv.data.db.PrefKind
@@ -221,17 +222,65 @@ class LibraryRepository(private val db: AppDatabase) {
 
     suspend fun history(key: String) = withContext(IoDispatcher) { db.history().get(key) }
 
-    suspend fun record(h: HistoryEntity) = withContext(IoDispatcher) { db.history().upsert(h) }
+    suspend fun record(h: HistoryEntity) = withContext(IoDispatcher) {
+        db.history().upsert(h)
+        // An episode: the series' last episode now, so only the episodes that come out later count as new.
+        if (h.kind == HistoryKind.EPISODE && h.parentUid != null) markSeen(h.playlistId, h.parentUid)
+    }
+
+    /** Remembers the last episode [seriesUid] has in the playlist now ("Nouveaux épisodes de vos séries"). */
+    suspend fun markSeen(pid: Long, seriesUid: String) = withContext(IoDispatcher) {
+        // Asked at each save of the position (every 10 s): two indexed one-row reads, a write only when it changed.
+        val last = db.vod().lastEpisode(pid, seriesUid) ?: return@withContext
+        val key = seenKey(pid, seriesUid)
+        val known = db.history().seen(key)
+        if (known?.season == last.season && known.episode == last.episode) return@withContext
+        db.history().saveSeen(com.lumentv.data.db.SeriesSeenEntity(key, last.season, last.episode, nowMillis()))
+    }
+
+    // ---- One title, whatever its copy (4K, French, English…) -------------------------------------------------
+    // What is watched, where it was left and its rating belong to the title: a copy switched to keeps them.
+
+    /** The uids of every copy of a series (itself included). */
+    suspend fun seriesCopies(pid: Long, uid: String): List<String> =
+        seriesByUid(pid, uid)?.let { s -> seriesVersions(s.s).map { it.s.uid }.ifEmpty { listOf(uid) } } ?: listOf(uid)
+
+    /** The uids of every copy of a film (itself included). */
+    suspend fun movieCopies(pid: Long, uid: String): List<String> =
+        movieByUid(pid, uid)?.let { m -> versions(m.m).map { it.m.uid }.ifEmpty { listOf(uid) } } ?: listOf(uid)
+
+    /** Where a film was left, in whichever copy it was watched last. */
+    suspend fun movieHistory(pid: Long, copies: List<String>): HistoryEntity? = withContext(IoDispatcher) {
+        db.history().getAll(copies.map { key(HistoryKind.MOVIE, pid, it) }).maxByOrNull { it.watchedAt }
+    }
+
+    /** Where an episode was left: its own copy's line, else the same season and number watched in another copy. */
+    suspend fun episodeHistory(pid: Long, copies: List<String>, e: EpisodeEntity): HistoryEntity? = withContext(IoDispatcher) {
+        db.history().get(key(HistoryKind.EPISODE, pid, e.uid))
+            ?: db.history().episodesOf(pid, copies).filter { com.lumentv.core.Resume.seasonEpisode(it.subtitle) == (e.season to e.episode) }.maxByOrNull { it.watchedAt }
+    }
+
+    /** "Non vu" on an episode: its lines in every copy go, or another copy would still mark it. */
+    suspend fun forgetEpisode(pid: Long, copies: List<String>, e: EpisodeEntity) = withContext(IoDispatcher) {
+        db.history().delete(key(HistoryKind.EPISODE, pid, e.uid))
+        db.history().episodesOf(pid, copies).filter { com.lumentv.core.Resume.seasonEpisode(it.subtitle) == (e.season to e.episode) }
+            .forEach { db.history().delete(it.key) }
+    }
+
     suspend fun deleteHistory(key: String) = withContext(IoDispatcher) { db.history().delete(key) }
-    suspend fun clearHistory() = withContext(IoDispatcher) { db.history().clear() }
+    suspend fun clearHistory() = withContext(IoDispatcher) { db.history().clear(); db.history().clearSeen() }
 
     // ---- Personal ratings ------------------------------------------------------------------------------------
 
     fun observeRatings() = db.ratings().observeAll()
 
-    /** 1 to 5 stars, or 0 to remove the rating. [kind]: mv (film) or se (series). */
-    suspend fun rate(kind: String, pid: Long, uid: String, stars: Int, title: String, image: String?) = withContext(IoDispatcher) {
+    /**
+     * 1 to 5 stars, or 0 to remove the rating. [kind]: mv (film) or se (series). One rating per title: the other
+     * [copies]' ratings go.
+     */
+    suspend fun rate(kind: String, pid: Long, uid: String, stars: Int, title: String, image: String?, copies: List<String> = emptyList()) = withContext(IoDispatcher) {
         val key = key(kind, pid, uid)
+        copies.filter { it != uid }.forEach { db.ratings().delete(key(kind, pid, it)) }
         if (stars <= 0) db.ratings().delete(key)
         else db.ratings().upsert(com.lumentv.data.db.RatingEntity(key, kind, pid, uid, stars.coerceIn(1, 5), nowMillis(), title, image))
     }
@@ -307,6 +356,32 @@ class LibraryRepository(private val db: AppDatabase) {
 
     companion object {
         fun key(kind: String, pid: Long, uid: String) = "$kind:$pid:$uid"
+
+        fun seenKey(pid: Long, seriesUid: String) = "$pid:$seriesUid"
+
+        /**
+         * A series' progress by episode of the copy shown ([episodes]), from the lines of all its copies ([copies]):
+         * a line of another copy counts for the episode of the same season and number; the last watched wins.
+         */
+        fun copyProgress(history: List<HistoryEntity>, copies: Collection<String>, episodes: List<EpisodeEntity>?): Map<String, HistoryEntity> {
+            val out = HashMap<String, HistoryEntity>()
+            val own = episodes?.mapTo(HashSet()) { it.uid }
+            val bySe = episodes?.associateBy { it.season to it.episode }.orEmpty()
+            for (h in history) {
+                if (h.kind != HistoryKind.EPISODE || h.parentUid == null || h.parentUid !in copies) continue
+                val uid = if (own == null || h.uid in own) h.uid
+                    else com.lumentv.core.Resume.seasonEpisode(h.subtitle)?.let { bySe[it]?.uid } ?: continue
+                val cur = out[uid]
+                if (cur == null || h.watchedAt > cur.watchedAt) out[uid] = h
+            }
+            return out
+        }
+
+        /** A title's rating, whichever copy was rated. */
+        fun ratingOf(ratings: List<com.lumentv.data.db.RatingEntity>, kind: String, pid: Long, copies: Collection<String>): Int {
+            val keys = copies.mapTo(HashSet()) { key(kind, pid, it) }
+            return ratings.firstOrNull { it.key in keys }?.stars ?: 0
+        }
 
         fun sortChannels(rows: List<ChannelRow>, sort: String): List<ChannelRow> = when (sort) {
             "az" -> rows.sortedBy { it.ch.nameNorm }

@@ -103,7 +103,9 @@ class PlayerViewModel(val graph: AppGraph) : ViewModel() {
                     val m = graph.library.movieByUid(playlistId, uid) ?: return@launch fail("Film introuvable dans la playlist.")
                     title = m.m.name; subtitle = m.m.year; image = m.m.poster
                     historyKey = LibraryRepository.key(HistoryKind.MOVIE, playlistId, uid)
-                    if (intent.getBooleanExtra(PlayerLauncher.RESUME, false)) resumeAt = graph.library.history(historyKey!!)?.positionMs ?: 0
+                    // Where the title was left, whichever copy (4K, VF…) was watched.
+                    if (intent.getBooleanExtra(PlayerLauncher.RESUME, false))
+                        resumeAt = graph.library.movieHistory(playlistId, graph.library.movieCopies(playlistId, uid))?.positionMs ?: 0
                 }
                 "episode" -> {
                     mode = Mode.EPISODE
@@ -113,7 +115,8 @@ class PlayerViewModel(val graph: AppGraph) : ViewModel() {
                     episodes = loadEpisodes(playlistId, seriesUid.orEmpty())
                     val e = episodes.firstOrNull { it.uid == uid } ?: return@launch fail("Épisode introuvable.")
                     setEpisode(e)
-                    if (intent.getBooleanExtra(PlayerLauncher.RESUME, false)) resumeAt = graph.library.history(historyKey!!)?.positionMs ?: 0
+                    if (intent.getBooleanExtra(PlayerLauncher.RESUME, false))
+                        resumeAt = graph.library.episodeHistory(playlistId, graph.library.seriesCopies(playlistId, seriesUid.orEmpty()), e)?.positionMs ?: 0
                 }
                 "file" -> {
                     mode = Mode.FILE
@@ -385,6 +388,48 @@ class PlayerViewModel(val graph: AppGraph) : ViewModel() {
         val next = nextEpisode ?: return false
         if (mode != Mode.EPISODE || !settings.autoNext) return false
         playEpisode(next)
+        return true
+    }
+
+    /** The copies of the title already tried and not decodable on this device, so none is tried twice. */
+    private val undecodable = HashSet<String>()
+
+    /**
+     * The film or episode cannot be decoded on this device (a 4K copy whose sound the TV's decoder refuses, say): the
+     * next copy of the title (French first, then the other qualities) at the same position, the same episode in it.
+     * @return false when no other copy is left.
+     */
+    suspend fun tryOtherCopy(): Boolean {
+        val c = controller ?: return false
+        val at = c.player.currentPosition.coerceAtLeast(resumeAt)
+        when (mode) {
+            Mode.MOVIE -> {
+                undecodable += uid
+                val next = graph.library.movieCopies(playlistId, uid).firstOrNull { it !in undecodable } ?: return false
+                val m = graph.library.movieByUid(playlistId, next) ?: return false
+                uid = next; title = m.m.name; historyKey = LibraryRepository.key(HistoryKind.MOVIE, playlistId, next)
+                toast = "Version illisible sur cet appareil : autre version"
+            }
+            Mode.EPISODE -> {
+                val sUid = seriesUid ?: return false
+                val e = episodes.firstOrNull { it.uid == uid } ?: return false
+                undecodable += sUid
+                for (copy in graph.library.seriesCopies(playlistId, sUid)) {
+                    if (copy in undecodable) continue
+                    val eps = runCatching { loadEpisodes(playlistId, copy) }.getOrNull().orEmpty()
+                    val same = eps.firstOrNull { it.season == e.season && it.episode == e.episode } ?: continue
+                    seriesUid = copy; episodes = eps; setEpisode(same)
+                    toast = "Version illisible sur cet appareil : autre version"
+                    resumeAt = at
+                    start(c)
+                    return true
+                }
+                return false
+            }
+            else -> return false
+        }
+        resumeAt = at
+        start(c)
         return true
     }
 

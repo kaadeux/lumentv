@@ -22,6 +22,7 @@ import com.lumentv.data.repo.LibraryRepository.Shelf
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -76,33 +77,48 @@ class Discover(private val db: AppDatabase, private val tmdb: Tmdb, private val 
     }.flowOn(IoDispatcher)
 
     /**
-     * The series followed that have something new, with what to say on the poster: the last episode watched (the
-     * furthest, seen to the end), and the playlist has episodes after it. Xtream lists give their episodes only per
-     * series: asked again (and cached) only for a series the provider changed since it was watched, a few at a time.
+     * The series watched that got new episodes since: episodes after the last one the playlist had when the viewer last
+     * watched the series (SeriesSeenEntity), not merely an episode left to watch ("Reprendre la lecture" has those). A
+     * series watched before this was kept (or on another device) starts from what the playlist has now. Xtream lists
+     * give their episodes only per series: asked again (and cached) only for a series the provider changed since it was
+     * watched, a few at a time.
      */
     private suspend fun newEpisodes(pid: Long, history: List<HistoryEntity>): List<Pair<VodLite, String>> = kotlinx.coroutines.coroutineScope {
         val p = db.playlists().get(pid) ?: return@coroutineScope emptyList()
         val gate = kotlinx.coroutines.sync.Semaphore(3)
+        // The series whose episodes were asked again this run, at which provider date: not again at every home shown.
+        val asked = fetchedLock.withLock { HashMap(fetched) }
         history.filter { it.kind == HistoryKind.EPISODE && it.playlistId == pid && it.parentUid != null }
             .groupBy { it.parentUid!! }.entries.sortedByDescending { (_, eps) -> eps.maxOf { it.watchedAt } }.take(30)
             .map { (uid, seen) -> async {
                 val row = db.vod().seriesByUid(pid, uid) ?: return@async null
-                var eps = db.vod().episodes(pid, uid)
+                // Only the episodes' numbers are read (no titles, summaries or pictures): little memory for 30 series.
+                var last = db.vod().lastEpisode(pid, uid)
                 val lastWatch = seen.maxOf { it.watchedAt }
-                if (p.type == com.lumentv.data.db.PlaylistType.XTREAM && row.s.seriesId > 0 && (eps.isEmpty() || row.s.updatedAt > lastWatch))
-                    eps = runCatching { gate.withPermit { playlists.loadXtreamEpisodes(p, uid, row.s.seriesId) } }.getOrDefault(eps)
-                val byUid = eps.associateBy { it.uid }
-                val furthest = seen.mapNotNull { h -> byUid[h.uid]?.let { it to h } }
-                    .maxWithOrNull(compareBy({ it.first.season }, { it.first.episode })) ?: return@async null
-                // Caught up: the furthest episode was watched to the end, and some come after it.
-                if (!Resume.watched(furthest.second.positionMs, furthest.second.durationMs)) return@async null
-                val (s, e) = furthest.first.season to furthest.first.episode
-                val after = eps.filter { it.season > s || (it.season == s && it.episode > e) }
+                val askKey = LibraryRepository.seenKey(pid, uid)
+                if (p.type == com.lumentv.data.db.PlaylistType.XTREAM && row.s.seriesId > 0 &&
+                    (last == null || (row.s.updatedAt > lastWatch && asked[askKey] != row.s.updatedAt))) {
+                    runCatching { gate.withPermit { playlists.loadXtreamEpisodes(p, uid, row.s.seriesId) } }
+                    fetchedLock.withLock { fetched[askKey] = row.s.updatedAt }
+                    last = db.vod().lastEpisode(pid, uid)
+                }
+                last ?: return@async null
+                val key = LibraryRepository.seenKey(pid, uid)
+                val known = db.history().seen(key)
+                if (known == null) {
+                    db.history().saveSeen(com.lumentv.data.db.SeriesSeenEntity(key, last.season, last.episode, nowMillis()))
+                    return@async null
+                }
+                val after = db.vod().seasonsAfter(pid, uid, known.season, known.episode)
                 if (after.isEmpty()) return@async null
-                val badge = com.lumentv.data.discover.NewEpisodes.badge(s, after.map { it.season })
+                val badge = com.lumentv.data.discover.NewEpisodes.badge(known.season, after)
                 Triple(VodLite(row.s.id, row.s.uid, row.s.name, row.s.category, row.s.year, row.s.rating), badge, maxOf(row.s.updatedAt, lastWatch))
             } }.awaitAll().filterNotNull().sortedByDescending { it.third }.map { it.first to it.second }
     }
+
+    /** Series key → the provider date its episodes were last asked at (newEpisodes), for this run of the app. */
+    private val fetched = HashMap<String, Long>()
+    private val fetchedLock = kotlinx.coroutines.sync.Mutex()
 
     /** The TMDB id of a playlist title: the provider's when it gives one, else a search by title and year; kept in the database. */
     private suspend fun link(series: Boolean, pid: Long, v: VodLite): String? {

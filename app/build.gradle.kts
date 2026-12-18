@@ -10,16 +10,18 @@ plugins {
 
 android {
     namespace = "com.lumentv"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.lumentv"
         minSdk = 23
         targetSdk = 34
         // Raise versionCode on every release: installed copies only accept a higher one as an update.
-        versionCode = 123
-        versionName = "2.6.56"
+        versionCode = 124
+        versionName = "2.6.57"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // FFmpeg's native code only for ARM: every TV, box and phone it runs on (x86 would double the APK for nothing).
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         // Family access code and update feed, from local.properties (never committed). Only the code's hash is built in.
         val code = localProp("lumen.accessCode").trim()
         buildConfigField("String", "ACCESS_HASH", "\"${if (code.isEmpty()) "" else sha256("lumen-access:$code")}\"")
@@ -94,8 +96,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-process:2.8.7")
 
-    val media3 = "1.4.1"
+    val media3 = "1.5.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    // FFmpeg's audio decoders (Jellyfin's prebuilt Media3 extension, the same version as Media3), used only when the
+    // device's own decoder refuses a sound, as TiviMate does: the AAC of some 4K copies the TV's decoder rejects.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:$media3+1")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-ui:$media3")

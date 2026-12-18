@@ -227,12 +227,15 @@ internal fun PhoneMovieDetail(vm: MainViewModel, playlistId: Long, startUid: Str
     val info by produceState(vm.graph.artwork.cached(m.m), m.m.id) { value = vm.graph.artwork.movie(m.m) }
     val versions by produceState(emptyList<MovieRow>(), m.m.id) { value = vm.graph.library.versions(m.m) }
     var versionMenu by remember { mutableStateOf(false) }
-    val h: HistoryEntity? = history.firstOrNull { it.key == LibraryRepository.key(HistoryKind.MOVIE, playlistId, uid) }
+    // One title whatever its copy: where it was left and its rating, in whichever copy (4K, VF…).
+    val copies = remember(versions, uid) { (versions.map { it.m.uid } + uid).distinct() }
+    val copyKeys = remember(copies) { copies.mapTo(HashSet()) { LibraryRepository.key(HistoryKind.MOVIE, playlistId, it) } }
+    val h: HistoryEntity? = history.filter { it.key in copyKeys }.maxByOrNull { it.watchedAt }
     val resumable = h != null && h.positionMs > 30_000 && (h.durationMs == 0L || h.positionMs < h.durationMs * 0.95)
     val transfers by vm.graph.transfers.observe().collectAsStateWithLifecycle(emptyList())
     val dl = transfers.firstOrNull { it.kind == TransferKind.DOWNLOAD && it.playlistId == playlistId && it.refUid == uid }
     val ratings by vm.graph.library.observeRatings().collectAsStateWithLifecycle(emptyList())
-    val myStars = ratings.firstOrNull { it.key == LibraryRepository.key(HistoryKind.MOVIE, playlistId, uid) }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, HistoryKind.MOVIE, playlistId, copies)
     val year = com.lumentv.core.Featured.yearOf(m.m.year ?: info?.releaseDate, m.m.name)
     val t = tmdbInfo(vm, m.m.name, false, info?.tmdb, year)
 
@@ -278,7 +281,7 @@ internal fun PhoneMovieDetail(vm: MainViewModel, playlistId: Long, startUid: Str
         item(key = "about") {
             Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 if (h != null || myStars > 0) com.lumentv.ui.components.StarRating(myStars, if (myStars > 0) "Votre note" else "Notez ce film",
-                    { n -> scope.launch { vm.graph.library.rate(HistoryKind.MOVIE, playlistId, uid, n, m.m.name.substringBefore(" (").trim(), m.m.poster)
+                    { n -> scope.launch { vm.graph.library.rate(HistoryKind.MOVIE, playlistId, uid, n, m.m.name.substringBefore(" (").trim(), m.m.poster, copies)
                         vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } }, Modifier.padding(bottom = 10.dp))
                 ExpandableText(t?.overview ?: info?.plot ?: "Aucun résumé disponible.", 4)
                 People(t, "Réalisation")
@@ -309,14 +312,14 @@ internal fun nextEpisode(eps: List<EpisodeEntity>?, progress: Map<String, Histor
 
 @Composable
 internal fun PhoneSeriesDetail(
-    vm: MainViewModel, playlistId: Long, uid: String, s: SeriesRow, eps: List<EpisodeEntity>?, error: String?, seasons: List<Int>, season: Int,
+    vm: MainViewModel, playlistId: Long, uid: String, copies: List<String>, s: SeriesRow, eps: List<EpisodeEntity>?, error: String?, seasons: List<Int>, season: Int,
     onSeason: (Int) -> Unit, progress: Map<String, HistoryEntity>, watched: (EpisodeEntity) -> Boolean, markWatched: (List<EpisodeEntity>, Boolean) -> Unit,
     onMenu: (EpisodeEntity) -> Unit, onVersions: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ratings by vm.graph.library.observeRatings().collectAsStateWithLifecycle(emptyList())
-    val myStars = ratings.firstOrNull { it.key == LibraryRepository.key("se", playlistId, uid) }?.stars ?: 0
+    val myStars = LibraryRepository.ratingOf(ratings, "se", playlistId, copies)
     val next = nextEpisode(eps, progress, watched)
     val t = tmdbInfo(vm, s.s.name, true, s.s.tmdb, com.lumentv.core.Featured.year(s.s.year))
     val inSeason = eps?.filter { it.season == season }.orEmpty()
@@ -347,7 +350,7 @@ internal fun PhoneSeriesDetail(
         item(key = "about") {
             Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 if (progress.isNotEmpty() || myStars > 0) com.lumentv.ui.components.StarRating(myStars, if (myStars > 0) "Votre note" else "Notez cette série",
-                    { n -> scope.launch { vm.graph.library.rate("se", playlistId, uid, n, s.s.name, s.s.cover); vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } },
+                    { n -> scope.launch { vm.graph.library.rate("se", playlistId, uid, n, s.s.name, s.s.cover, copies); vm.show(if (n == 0) "Note retirée" else "Note enregistrée : $n/5") } },
                     Modifier.padding(bottom = 10.dp))
                 (t?.overview ?: s.s.plot)?.takeIf { it.isNotBlank() }?.let { ExpandableText(it, 3) }
                 People(t, "Créée par")

@@ -58,6 +58,8 @@ data class PlaybackState(
     val lastStallMs: Long = 0,
     /** Live and paused by the viewer. */
     val pausedLive: Boolean = false,
+    /** A film or episode this device cannot decode (its picture or its sound): retrying it would fail the same. */
+    val decodeFailed: Boolean = false,
 )
 
 data class TrackOption(val label: String, val selected: Boolean, internal val group: Tracks.Group?, internal val index: Int)
@@ -84,7 +86,8 @@ class PlayerController(private val context: Context, private val http: OkHttpCli
         DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 120_000, 1_500, 4_000).setBackBuffer(10_000, true).build()
     }
 
-    val player: ExoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+    private val renderers = LumenRenderersFactory(context)
+    val player: ExoPlayer = ExoPlayer.Builder(context, renderers)
         .setTrackSelector(trackSelector)
         .setLoadControl(loadControl)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -202,6 +205,21 @@ class PlayerController(private val context: Context, private val http: OkHttpCli
                 player.prepare()
                 return
             }
+            // A film or an episode this device cannot decode: the same file would fail again; the player tries
+            // another copy of the title instead (PlayerViewModel.tryOtherCopy).
+            val decoding = error.errorCode in PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+            // The device's decoder refused the sound: the same stream again, where it was, its sound decoded by FFmpeg.
+            if (decoding && !renderers.softwareAudio && (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat?.sampleMimeType?.startsWith("audio/") == true) {
+                Log.i(TAG, "audio decoder failed: FFmpeg's instead")
+                renderers.softwareAudio = true
+                prepare(spec, if (spec.live) 0 else player.currentPosition)
+                return
+            }
+            if (!spec.live && decoding) {
+                cancelRetry()
+                _state.value = _state.value.copy(buffering = false, error = describe(error), retryIn = 0, decodeFailed = true)
+                return
+            }
             scheduleRetry(spec, describe(error))
         }
     }
@@ -239,6 +257,8 @@ class PlayerController(private val context: Context, private val http: OkHttpCli
     }
 
     init {
+        // No list reload while a stream plays (AutoRefresh): it waits for the last player to close.
+        com.lumentv.phone.AutoRefresh.playerOpened()
         player.addListener(listener)
         main.postDelayed(frameMeter, 1_000)
         main.postDelayed(watchdog, 2_000)
@@ -253,6 +273,8 @@ class PlayerController(private val context: Context, private val http: OkHttpCli
         cancelRetry()
         current = spec
         attempt = 0
+        // Each stream tries the device's sound decoder first.
+        renderers.softwareAudio = false
         subtitlesSettled = false
         _state.value = PlaybackState(buffering = true)
         prepare(spec, startPositionMs)
@@ -394,6 +416,7 @@ class PlayerController(private val context: Context, private val http: OkHttpCli
     fun setVolume(v: Float) { player.volume = v }
 
     fun release() {
+        if (!released) com.lumentv.phone.AutoRefresh.playerClosed()
         released = true
         cancelRetry()
         main.removeCallbacks(watchdog)

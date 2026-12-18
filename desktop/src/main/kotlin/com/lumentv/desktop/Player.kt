@@ -439,12 +439,6 @@ class PlayerWindow private constructor(private val state: AppState) {
         // Known segments: jump to the end of the recap or of the intro, whichever is playing.
         seg?.recap?.takeIf { pos in it }?.let { r -> skippedRecap = true; player.controls().setTime(r.last + 1); refreshActions(); return }
         seg?.intro?.takeIf { pos in (it.first - 3_000)..it.last }?.let { i -> skipped = true; player.controls().setTime(i.last + 1); refreshActions(); return }
-        val key = seriesKey() ?: return
-        skipped = true
-        val end = Markers.introEnd(key)
-        player.controls().setTime(if (end > 0) end else player.status().time() + Markers.DEFAULT_SKIP)
-        // Whatever the viewer corrects with ←/→ in the next 15 s becomes this series' intro end.
-        learnIntroAt = System.currentTimeMillis() + 15_000
         refreshActions()
     }
 
@@ -460,7 +454,6 @@ class PlayerWindow private constructor(private val state: AppState) {
         val it = item
         val key = seriesKey()
         val pos = player.status().time(); val len = player.status().length()
-        val introEnd = key?.let { Markers.introEnd(it) } ?: 0
         val seg = segments
         if (seg != null && (seg.recap != null || seg.intro != null)) {
             // Two distinct buttons, each only while its part plays (a recap, a scene, then the intro is common).
@@ -469,8 +462,8 @@ class PlayerWindow private constructor(private val state: AppState) {
             skipIntro.isVisible = inRecap || inIntro
             if (inRecap) skipIntro.set(label = "Passer le récap") else if (inIntro) skipIntro.set(label = "Passer l'intro")
         } else {
-            skipIntro.isVisible = key != null && !skipped && pos in 3_000 until (if (introEnd > 0) introEnd - 2_000 else Markers.DEFAULT_INTRO_WINDOW)
-            skipIntro.set(label = "Passer le récap / l'intro")
+            // Nothing known from the intro databases: no button rather than a guess (it showed on series without an intro).
+            skipIntro.isVisible = false
         }
         val credits = key?.let { Markers.creditsLength(it) }?.takeIf { it > 0 } ?: Markers.defaultCredits(len)
         val creditsStart = seg?.credits?.first?.takeIf { it in 60_000 until len }

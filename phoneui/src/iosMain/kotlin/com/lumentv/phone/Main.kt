@@ -120,5 +120,5 @@ fun downloads(): DownloadManager = IosApp.downloads
 /** The Swift app tells the shared app when it comes back to the foreground (profile sync). */
 fun appDidBecomeActive() {
     IosApp.core.scope.launch { IosApp.core.profile.syncNow() }
-    AutoRefresh.checkNow(IosApp.core)
+    AutoRefresh.appReturned(IosApp.core)
 }

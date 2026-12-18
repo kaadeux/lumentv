@@ -198,6 +198,22 @@ data class HistoryEntity(
     val durationMs: Long = 0,
 )
 
+/**
+ * The last episode a series had in the playlist when the viewer last watched one of its episodes: "Nouveaux épisodes
+ * de vos séries" shows only the series that got episodes after it, not every series with an episode left to watch.
+ */
+/** An episode's numbers alone, for the queries that need nothing else. */
+data class EpisodeNumber(val season: Int, val episode: Int)
+
+@Entity(tableName = "series_seen")
+data class SeriesSeenEntity(
+    /** "playlistId:seriesUid". */
+    @PrimaryKey val key: String,
+    val season: Int,
+    val episode: Int,
+    val at: Long,
+)
+
 object TransferKind {
     const val DOWNLOAD = "dl"
 }

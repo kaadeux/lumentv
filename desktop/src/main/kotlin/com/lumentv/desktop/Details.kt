@@ -149,8 +149,10 @@ fun MovieDetail(state: AppState, m0: Mv, onBack: () -> Unit) {
     val details by produceState(state.library.cachedMovieDetails(m), m.uid) { value = runCatching { state.library.movieDetails(p, m) }.getOrNull() }
     val year = Featured.yearOf(m.year ?: details?.release, m.name)
     val t = rememberInfo(state, false, m.name, null, year)
-    val h = state.progress(Kind.MOVIE, m.uid)
-    val resumable = h != null && h.positionMs > 60_000 && !state.isWatched(Kind.MOVIE, m.uid)
+    // One title whatever its copy: where it was left and its rating, in whichever copy (4K, VF…).
+    val copies = remember(versions, m.uid) { (versions.map { it.uid } + m.uid).distinct() }
+    val h = remember(copies, state.doc.history) { state.movieProgress(copies) }
+    val resumable = h != null && h.positionMs > 60_000 && !done(h)
     fun item(fromStart: Boolean = false): PlayItem {
         val start = if (fromStart || !resumable) 0 else h!!.positionMs
         return PlayItem(Kind.MOVIE, m.uid, m.name, m.year, m.poster, null, state.library.movieUrl(p, m), live = false, startMs = start, userAgent = p.ua)
@@ -167,7 +169,7 @@ fun MovieDetail(state: AppState, m0: Mv, onBack: () -> Unit) {
                         Featured.versionLabel(m.name, m.category).takeIf { it != "Version" })
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(meta.joinToString("  ·  "), color = Pal.text.copy(alpha = 0.85f))
-                        if (state.isWatched(Kind.MOVIE, m.uid)) Chip("REGARDÉ", green, green.copy(alpha = 0.15f))
+                        if (done(h)) Chip("REGARDÉ", green, green.copy(alpha = 0.15f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Pill(if (resumable) "Reprendre" else "Lecture", { PlayerWindow.open(state, item()) }, Icons.Filled.PlayArrow, primary = true)
@@ -176,7 +178,7 @@ fun MovieDetail(state: AppState, m0: Mv, onBack: () -> Unit) {
                         DownloadButton(state, m.uid, { item(fromStart = true) }, compact = false)
                     }
                     if (resumable) Text("Reprendre à ${PlayerWindow.fmt(h!!.positionMs)}" + if (h.durationMs > 0) " · ${h.positionMs * 100 / h.durationMs} % vu" else "", color = Pal.dim)
-                    StarRating(state.rating(Kind.MOVIE, m.uid)) { state.rate(Kind.MOVIE, m.uid, it, m.name, m.poster) }
+                    StarRating(state.ratingOf(Kind.MOVIE, copies)) { state.rateTitle(Kind.MOVIE, m.uid, copies, it, m.name, m.poster) }
                     Text(t?.overview ?: details?.plot ?: "Aucun résumé disponible.", color = Pal.text.copy(alpha = 0.92f), lineHeight = 22.sp, modifier = Modifier.fillMaxWidth(0.6f))
                     t?.let { i -> Column { Credit("Réalisation", i.makers); Credit("Avec", i.cast) } }
                 }
@@ -199,12 +201,20 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
     val details = data?.getOrNull()?.first
     val eps = data?.getOrNull()?.second.orEmpty()
     val bySeason = remember(eps) { eps.groupBy { it.season } }
-    fun item(i: Int, fromStart: Boolean = false) = state.episodeItem(s, eps, i, fromStart)
+    // One title whatever its copy: an episode watched in the 4K copy is watched in this one, same season and number.
+    val copies = remember(versions, s.uid) { (versions.map { it.uid } + s.uid).distinct() }
+    val prog = remember(copies, eps, state.doc.history) { state.episodeProgress(copies, eps) }
+    fun watched(e: Ep) = done(prog[e.uid])
+    fun item(i: Int, fromStart: Boolean = false) = state.episodeItem(s, eps, i, fromStart, prog)
+    fun mark(list: List<Ep>, on: Boolean) {
+        state.markWatched(list.map { e -> item(eps.indexOf(e), true) }, list.map { it.durationSecs * 1000L }, on)
+        if (!on) state.forgetEpisodeCopies(copies, list)
+    }
     // Where to continue: the episode in progress, else the one after the last watched, else the first.
-    val (target, targetLabel) = remember(eps, state.doc.history) {
-        val inProgress = eps.indices.filter { state.progress(Kind.EPISODE, eps[it].uid)?.let { h -> h.positionMs > 60_000 } == true && !state.isWatched(Kind.EPISODE, eps[it].uid) }
-            .maxByOrNull { state.progress(Kind.EPISODE, eps[it].uid)!!.watchedAt }
-        val lastDone = eps.indices.filter { state.isWatched(Kind.EPISODE, eps[it].uid) }.maxByOrNull { state.progress(Kind.EPISODE, eps[it].uid)!!.watchedAt }
+    val (target, targetLabel) = remember(eps, prog) {
+        val inProgress = eps.indices.filter { prog[eps[it].uid]?.let { h -> h.positionMs > 60_000 } == true && !watched(eps[it]) }
+            .maxByOrNull { prog[eps[it].uid]!!.watchedAt }
+        val lastDone = eps.indices.filter { watched(eps[it]) }.maxByOrNull { prog[eps[it].uid]!!.watchedAt }
         when {
             inProgress != null -> inProgress to "Continuer"
             lastDone != null && lastDone + 1 < eps.size -> lastDone + 1 to "Continuer"
@@ -236,7 +246,7 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
                             Text("$targetLabel : S${e.season} E${e.episode} • ${e.title}", color = Pal.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    StarRating(state.rating(Kind.SERIES, s.uid)) { state.rate(Kind.SERIES, s.uid, it, s.name, s.cover) }
+                    StarRating(state.ratingOf(Kind.SERIES, copies)) { state.rateTitle(Kind.SERIES, s.uid, copies, it, s.name, s.cover) }
                     (t?.overview ?: details?.plot ?: s.plot)?.let { Text(it, color = Pal.text.copy(alpha = 0.92f), lineHeight = 22.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.6f)) }
                     t?.let { i -> Column { Credit("Créée par", i.makers); Credit("Avec", i.cast) } }
                 }
@@ -246,9 +256,8 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
                     Text("ÉPISODES", color = Pal.text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     if (eps.isNotEmpty()) {
                         Pill("Télécharger la série", { eps.indices.forEach { state.download(item(it, true)) } }, Icons.Filled.Download)
-                        val allWatched = eps.all { state.isWatched(Kind.EPISODE, it.uid) }
-                        Pill(if (allWatched) "Tout marquer non vu" else "Tout marquer regardé",
-                            { state.markWatched(eps.indices.map { item(it, true) }, eps.map { it.durationSecs * 1000L }, !allWatched) })
+                        val allWatched = eps.all { watched(it) }
+                        Pill(if (allWatched) "Tout marquer non vu" else "Tout marquer regardé", { mark(eps, !allWatched) })
                     }
                 }
             }
@@ -258,7 +267,7 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
             }
             bySeason.forEach { (season, list) ->
                 val open = expanded[season] ?: (target >= 0 && eps[target].season == season)
-                val allWatched = list.all { state.isWatched(Kind.EPISODE, it.uid) }
+                val allWatched = list.all { watched(it) }
                 item(key = "season$season") {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Pal.panel).border(1.dp, Pal.panelHigh, RoundedCornerShape(12.dp))
                         .combinedClickable { expanded[season] = !open }.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -268,14 +277,14 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
                         Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Pal.dim)
                         Spacer(Modifier.weight(1f))
                         if (allWatched) Chip("REGARDÉ", green, green.copy(alpha = 0.15f))
-                        else Pill("Marquer comme vu", { state.markWatched(list.map { e -> item(eps.indexOf(e), true) }, list.map { it.durationSecs * 1000L }, true) })
+                        else Pill("Marquer comme vu", { mark(list, true) })
                         IconButton({ list.forEach { e -> state.download(item(eps.indexOf(e), true)) } }) { Icon(Icons.Filled.Download, "Télécharger la saison", tint = Pal.dim) }
                     }
                 }
                 if (open) items(list, key = { it.uid }) { e ->
                     val i = eps.indexOf(e)
-                    EpisodeRow(state, e, highlighted = i == target, onPlay = { PlayerWindow.open(state, item(i)) }, download = { item(i, true) },
-                        onToggleWatched = { w -> state.markWatched(listOf(item(i, true)), listOf(e.durationSecs * 1000L), w) })
+                    EpisodeRow(state, e, prog[e.uid], watched(e), highlighted = i == target, onPlay = { PlayerWindow.open(state, item(i)) }, download = { item(i, true) },
+                        onToggleWatched = { w -> mark(listOf(e), w) })
                 }
             }
             item { Spacer(Modifier.height(30.dp)) }
@@ -284,9 +293,7 @@ fun SeriesDetail(state: AppState, s0: Se, onBack: () -> Unit) {
 }
 
 @Composable
-private fun EpisodeRow(state: AppState, e: Ep, highlighted: Boolean, onPlay: () -> Unit, download: () -> PlayItem, onToggleWatched: (Boolean) -> Unit) {
-    val h = state.progress(Kind.EPISODE, e.uid)
-    val watched = state.isWatched(Kind.EPISODE, e.uid)
+private fun EpisodeRow(state: AppState, e: Ep, h: com.lumentv.sync.SyncHistory?, watched: Boolean, highlighted: Boolean, onPlay: () -> Unit, download: () -> PlayItem, onToggleWatched: (Boolean) -> Unit) {
     val pct = h?.takeIf { it.durationMs > 0 && !watched && it.positionMs > 30_000 }?.let { (it.positionMs * 100 / it.durationMs).toInt() }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp).clip(RoundedCornerShape(12.dp))
         .background(if (highlighted) Pal.accent.copy(alpha = 0.14f) else Pal.panel)
