@@ -6,11 +6,15 @@ name: iPhone app
 # minutes, so the iPhone app is built once per version to publish, not at every push.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Mac to build on: macos-15 (Apple chip) or macos-15-intel, when GitHub has none of the first free"
+        default: macos-15
 
 jobs:
   ipa:
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +35,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.konan
-          key: kmp-app-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: kmp-app-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Kotlin framework (LumenKit)
         run: chmod +x gradlew && ./gradlew --no-daemon :phoneui:linkReleaseFrameworkIosArm64
