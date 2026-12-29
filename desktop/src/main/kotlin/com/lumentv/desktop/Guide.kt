@@ -77,16 +77,18 @@ fun GuideScreen(state: AppState) {
     val c = state.shownCatalog ?: return
     val par = state.parental
     val now by produceState(System.currentTimeMillis()) { while (true) { delay(30_000); value = System.currentTimeMillis() } }
-    val groups = remember(c) { Featured.frenchFirst(c.channels.map { it.group }.distinct()) { it } }
+    val groups = remember(c) { FrenchTvGuide.groupsWithGuide(Featured.frenchFirst(c.channels.map { it.group }.distinct()) { it }) }
+    // Only the French channels have programmes (Library.guide).
+    val french = remember(c) { FrenchTvGuide.withGuide(c.channels, { it.name }, { it.group }) }
     var group by rememberSaveable(state.activeKey) { mutableStateOf(Featured.startGroup(groups, { it }) { !par.isLocked(it) } ?: ALL_CHANNELS) }
     var filter by rememberSaveable { mutableStateOf("") }
     var windowStart by rememberSaveable { mutableStateOf(now - now % HALF_HOUR) }
     var details by remember { mutableStateOf<Pair<Ch, Prog>?>(null) }
     val favorites = remember(state.doc.favorites, state.activeKey) { state.favorites(Kind.CHANNEL).map { it.uid } }
-    // A locked group stays out until its PIN is given, in "Toutes les chaînes" and the favourites too.
+    // A locked group stays out until its PIN is given, in "Chaînes françaises" and the favourites too.
     val channels = remember(c, group, filter, favorites, par.isOpen(group)) {
         val base = when (group) {
-            ALL_CHANNELS -> c.channels
+            ALL_CHANNELS -> french
             MY_CHANNELS -> c.channels.associateBy { it.uid }.let { m -> favorites.mapNotNull { m[it] } }
             else -> c.channels.filter { it.group == group }
         }
@@ -95,7 +97,7 @@ fun GuideScreen(state: AppState) {
     }
     val list = rememberLazyListState()
     val days = state.setting("epg_days", "3").toIntOrNull() ?: 3
-    fun label(g: String) = when (g) { ALL_CHANNELS -> "Toutes les chaînes"; MY_CHANNELS -> "★ Favoris"; else -> g }
+    fun label(g: String) = when (g) { ALL_CHANNELS -> "Chaînes françaises"; MY_CHANNELS -> "★ Favoris"; else -> g }
     fun at(day: Long, h: Int, m: Int): Long = Calendar.getInstance().run {
         timeInMillis = day; set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0); timeInMillis
     }

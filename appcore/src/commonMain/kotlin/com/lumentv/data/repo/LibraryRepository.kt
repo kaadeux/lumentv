@@ -68,6 +68,18 @@ class LibraryRepository(private val db: AppDatabase) {
         }.filter { includeHidden || !it.hidden }) { it.name }
     }
 
+    /**
+     * The guide's channels: every one that has programmes (the French ones) instead of the whole list, picked by name
+     * then read in full; the guide opened on the 51 000 channels of a big list, the first ones foreign and empty.
+     */
+    suspend fun guideChannels(pid: Long, group: String, includeHidden: Boolean, sort: String): List<ChannelRow> =
+        if (group != Groups.ALL) channels(pid, group, includeHidden, sort) else withContext(IoDispatcher) {
+            val hidden = db.prefs().allOf(pid, PrefKind.GROUP).filter { it.hidden }.mapTo(HashSet()) { it.uid }
+            val ids = com.lumentv.data.sports.FrenchTvGuide.withGuide(db.channels().light(pid), { it.name }, { it.groupName })
+                .filter { it.groupName !in hidden && !com.lumentv.data.sports.FrenchTvGuide.separator(it.name) }.map { it.id }
+            sortChannels(ids.chunked(500).flatMap { db.channels().byIds(it) }.sortedBy { it.ch.number }, sort)
+        }
+
     suspend fun channels(pid: Long, group: String, includeHidden: Boolean, sort: String): List<ChannelRow> = withContext(IoDispatcher) {
         val rows = when (group) {
             Groups.FAVORITES -> db.channels().favorites(pid)

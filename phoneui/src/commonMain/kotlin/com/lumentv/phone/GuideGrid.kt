@@ -73,11 +73,11 @@ internal fun GuidePage(core: AppCore, p: PlaylistEntity, player: VideoPlayer, op
     val scope = rememberCoroutineScope()
     // Locked groups stay out of the guide until their PIN is given (in the TV tab).
     val groups by produceState(emptyList<String>(), p.id, changes) {
-        value = core.library.groups(p.id, false).filter { !it.locked || Parental.isUnlocked(p.id, it.name) }.map { it.name }
+        value = core.library.groups(p.id, false).filter { !it.locked || Parental.isUnlocked(p.id, it.name) }.map { it.name }.let { com.lumentv.data.sports.FrenchTvGuide.groupsWithGuide(it) }
     }
     val channels by produceState<List<ChannelRow>?>(null, p.id, group, changes) {
         val locked = core.library.lockedGroups(p.id).filterTo(HashSet()) { !Parental.isUnlocked(p.id, it) }
-        value = core.library.channels(p.id, group, false, settings?.sort ?: "provider").filter { it.ch.groupName !in locked }
+        value = core.library.guideChannels(p.id, group, false, settings?.sort ?: "provider").filter { it.ch.groupName !in locked }
     }
     val minStart = now - (channels?.maxOfOrNull { it.ch.catchupDays }?.coerceAtLeast(1) ?: 1) * DAY
     val maxStart = now + (settings?.epgDays ?: 3) * DAY
@@ -85,7 +85,7 @@ internal fun GuidePage(core: AppCore, p: PlaylistEntity, player: VideoPlayer, op
         val next = windowStart + minutes * 60_000L
         if (next in (minStart - WINDOW_MIN * 60_000L)..maxStart) windowStart = next
     }
-    fun label(g: String) = when (g) { Groups.ALL -> "toutes les chaînes"; Groups.FAVORITES -> "favoris"; else -> g }
+    fun label(g: String) = when (g) { Groups.ALL -> "chaînes françaises"; Groups.FAVORITES -> "favoris"; else -> g }
 
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val dpPerMin = ((maxWidth.value - LOGO_COL - 6) / WINDOW_MIN).coerceAtLeast(2f)

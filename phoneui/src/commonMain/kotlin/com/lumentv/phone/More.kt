@@ -78,7 +78,7 @@ internal fun hm(t: Long): String = Instant.fromEpochMilliseconds(t).toLocalDateT
 internal fun MoreHome(open: (Route) -> Unit) = LazyColumn(state = rememberList("more"),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     // The Android phone's order.
-    item { Entry("▦", "Guide TV", "Les programmes de toutes les chaînes, et le rattrapage") { open(Route.Guide) } }
+    item { Entry("▦", "Guide TV", "Les programmes des chaînes françaises, et le rattrapage") { open(Route.Guide) } }
     item { Entry("⚽", "Sport", "Les matchs à venir et en direct, sur vos chaînes") { open(Route.Sports) } }
     item { Entry("★", "Favoris", "Vos chaînes, films et séries préférés") { open(Route.Favorites) } }
     item { Entry("↻", "Historique", "Reprendre là où vous en étiez") { open(Route.History) } }

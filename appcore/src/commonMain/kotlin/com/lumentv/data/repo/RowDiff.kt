@@ -7,11 +7,13 @@ class RowNumber(val id: Long, val number: Int)
 internal class TableChanges(val count: Int, val added: Int, val gone: LongArray, val renumbered: List<RowNumber>)
 
 /**
- * The rows a table has before a reload, as numbers only (28 bytes a row: 6 MB for 218 000 films, not 90): what each is
+ * The rows a table has before a reload, as numbers only (a tenth of what the rows themselves weigh): what each is
  * ([hash] of its uid), a fingerprint of its content, its id and its place.
  */
 internal class KnownRows(size: Int) {
-    private val mask = (size.coerceAtLeast(8) * 2).takeHighestOneBit() * 2 - 1
+    private val mask = (size.coerceAtLeast(8) * 3 / 2).takeHighestOneBit() * 2 - 1
+    /** The most rows it takes: a quarter stays free, for a search to end. */
+    val room = (mask + 1) / 4 * 3
     private val keys = LongArray(mask + 1)
     private val prints = LongArray(mask + 1)
     private val ids = LongArray(mask + 1)
@@ -22,8 +24,10 @@ internal class KnownRows(size: Int) {
     var firstNumber = 1
         private set
 
-    fun put(uid: String, print: Long, id: Long, number: Int) {
-        val key = hash(uid)
+    fun put(uid: String, print: Long, id: Long, number: Int) = put(hash(uid), print, id, number)
+
+    fun put(key: Long, print: Long, id: Long, number: Int) {
+        check(size < room) { "KnownRows full" }
         var i = slot(key)
         while (ids[i] != 0L) i = (i + 1) and mask
         keys[i] = key; prints[i] = print; ids[i] = id; numbers[i] = number
@@ -32,8 +36,9 @@ internal class KnownRows(size: Int) {
     }
 
     /** The place of the same row, unchanged and not met yet, or -1. */
-    fun take(uid: String, print: Long): Int {
-        val key = hash(uid)
+    fun take(uid: String, print: Long): Int = take(hash(uid), print)
+
+    fun take(key: Long, print: Long): Int {
         var i = slot(key)
         while (ids[i] != 0L) {
             if (keys[i] == key && prints[i] == print && !seen[i]) { seen[i] = true; return i }
@@ -60,6 +65,28 @@ internal class KnownRows(size: Int) {
             for (c in s) h = (h xor c.code.toLong()) * 1099511628211L
             return h
         }
+    }
+}
+
+/** Numbers already met, 8 to 16 bytes each (a HashSet<Long> takes 50: 13 MB for a guide's 266 000 programmes). */
+internal class LongSet {
+    private var slots = LongArray(1 shl 12)
+    private var size = 0
+    private var zero = false
+
+    /** False when [n] was already there. */
+    fun add(n: Long): Boolean {
+        if (n == 0L) return !zero.also { zero = true }
+        if (size * 4 >= slots.size * 3) { val old = slots; slots = LongArray(old.size * 2); size = 0; old.forEach { if (it != 0L) insert(it) } }
+        return insert(n)
+    }
+
+    private fun insert(n: Long): Boolean {
+        val mask = slots.size - 1
+        var i = (n xor (n ushr 32)).toInt() and mask
+        while (slots[i] != 0L) { if (slots[i] == n) return false; i = (i + 1) and mask }
+        slots[i] = n; size++
+        return true
     }
 }
 

@@ -143,13 +143,12 @@ class PlaylistRepository(
     var playing: () -> Boolean = { false }
 
     /** The rows [page] gives, as [KnownRows]: a page in memory at a time. */
-    private suspend fun <T> known(size: Int, page: suspend (Long) -> List<T>, id: (T) -> Long, put: KnownRows.(T) -> Unit): KnownRows {
+    internal suspend fun <T> known(size: Int, page: suspend (Long) -> List<T>, id: (T) -> Long, put: KnownRows.(T) -> Unit): KnownRows {
         var rows = page(0)
         // The count the list was saved with sizes the table; more rows than that (never seen) are read again, larger.
         val known = KnownRows(maxOf(size, rows.size))
-        val limit = maxOf(size, rows.size) * 2
         while (rows.isNotEmpty()) {
-            if (known.size + rows.size > limit) return known(limit * 2, page, id, put)
+            if (known.size + rows.size > known.room) return known(known.room * 2, page, id, put)
             rows.forEach { known.put(it) }
             rows = page(id(rows.last()))
         }

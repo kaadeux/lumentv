@@ -160,6 +160,30 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
             return words.none { it in foreign } && !englishGame.containsMatchIn(name)
         }
 
+        /**
+         * The channels whose programmes are loaded: the French ones only, as the family asked (a list of every country
+         * brought 266 000 programmes). Wider than [french], made for the sports: "FR| LA CHAINE DE L'INFO" is one, though
+         * "de" is how other lists write Germany.
+         */
+        fun hasGuide(name: String, group: String): Boolean = markedFrench(name, group) || french(name, group)
+
+        /** Said French by the list itself: "FR| TF1", or a channel saying no other country in "FR| SPORTS". */
+        private fun markedFrench(name: String, group: String): Boolean {
+            fun prefix(s: String) = countryPrefix.find(s)?.groupValues?.get(1)?.uppercase()
+            val own = prefix(name)
+            return own == "FR" || (own == null || frenchOrPlain(name, group)) && prefix(group) == "FR"
+        }
+
+        /**
+         * Of a list's [channels], the French ones: those it marks "FR|" when it does ("24/7 ALL RISE", with no country, is
+         * then American); in a list that marks none, those [hasGuide] keeps; all of them when it has no French one at all.
+         */
+        fun <T> withGuide(channels: List<T>, name: (T) -> String, group: (T) -> String): List<T> =
+            channels.filter { markedFrench(name(it), group(it)) }.ifEmpty { channels.filter { hasGuide(name(it), group(it)) } }.ifEmpty { channels }
+
+        /** Of a list's [groups], those whose channels have a guide. */
+        fun groupsWithGuide(groups: List<String>): List<String> = withGuide(groups, { "" }, { it })
+
         /** False when no channel of this group can be [french], whatever its name: a list's 300 groups are asked, not its 51 000 channels. */
         fun frenchGroup(group: String): Boolean = frenchOrPlain(group) && group.none { it in '؀'..'ۿ' } &&
             com.lumentv.core.normalize(group).split(' ').none { it in foreign }

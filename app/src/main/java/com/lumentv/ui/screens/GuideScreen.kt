@@ -94,7 +94,7 @@ fun GuideScreen(vm: MainViewModel) {
     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     if (phone) { Grid.windowMin = 90; Grid.channelCol = 58; Grid.dpPerMin = ((screenWidth - 24 - 58 - 6) / 90f).coerceAtLeast(2f) }
 
-    var group by remember(p.id) { mutableStateOf(vm.liveGroup ?: Groups.ALL) }
+    var group by remember(p.id) { mutableStateOf(vm.liveGroup?.takeIf { it == Groups.FAVORITES || com.lumentv.data.sports.FrenchTvGuide.hasGuide("", it) } ?: Groups.ALL) }
     var chooseGroup by remember { mutableStateOf(false) }
     val now = remember { System.currentTimeMillis() }
     var windowStart by remember { mutableLongStateOf(floorTo30(now) - 30 * 60_000L) }
@@ -105,9 +105,9 @@ fun GuideScreen(vm: MainViewModel) {
 
     val channels by produceState<List<ChannelRow>?>(null, p.id, group, changes, settings.showHidden) {
         val locked = vm.graph.library.lockedGroups(p.id) - vm.unlocked.value
-        value = vm.graph.library.channels(p.id, group, settings.showHidden, settings.sort).filter { it.ch.groupName !in locked }
+        value = vm.graph.library.guideChannels(p.id, group, settings.showHidden, settings.sort).filter { it.ch.groupName !in locked }
     }
-    val groups by produceState<List<GroupInfo>>(emptyList(), p.id) { value = vm.graph.library.groups(p.id, false) }
+    val groups by produceState<List<GroupInfo>>(emptyList(), p.id) { value = vm.graph.library.groups(p.id, false).let { all -> com.lumentv.data.sports.FrenchTvGuide.withGuide(all, { "" }, { it.name }) } }
     val minStart = now - (channels?.maxOfOrNull { it.ch.catchupDays }?.coerceAtLeast(1) ?: 1) * 86_400_000L
     val maxStart = now + settings.epgDays * 86_400_000L
 
@@ -126,7 +126,7 @@ fun GuideScreen(vm: MainViewModel) {
     Column(Modifier.fillMaxSize()) {
         // Phone: no remote arrows to move in time, so buttons do it; a tap on a programme shows its card.
         if (phone) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvButton(when (group) { Groups.ALL -> "Groupe : toutes les chaînes  ▾"; Groups.FAVORITES -> "Groupe : favoris  ▾"; else -> "Groupe : $group  ▾" }, { chooseGroup = true },
+            TvButton(when (group) { Groups.ALL -> "Groupe : chaînes françaises  ▾"; Groups.FAVORITES -> "Groupe : favoris  ▾"; else -> "Groupe : $group  ▾" }, { chooseGroup = true },
                 Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 fun move(minutes: Int) { val next = windowStart + minutes * 60_000L; if (next in (minStart - WINDOW_MIN * 60_000L)..maxStart) windowStart = next }
@@ -149,7 +149,7 @@ fun GuideScreen(vm: MainViewModel) {
                     Text(sel?.first?.ch?.name?.let { "$it · aucune information" } ?: "Gauche / Droite : changer d'horaire · OK : regarder", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 }
             }
-            TvButton(when (group) { Groups.ALL -> "Toutes les chaînes"; Groups.FAVORITES -> "Favoris"; else -> group }, { chooseGroup = true })
+            TvButton(when (group) { Groups.ALL -> "Chaînes françaises"; Groups.FAVORITES -> "Favoris"; else -> group }, { chooseGroup = true })
         }
 
         if (phone) Text(dayLabel(windowStart), style = MaterialTheme.typography.labelLarge, color = Palette.Text, modifier = Modifier.padding(bottom = 4.dp))
@@ -203,7 +203,7 @@ fun GuideScreen(vm: MainViewModel) {
 
     if (chooseGroup) {
         OptionsDialog("Groupe", listOf(
-            MenuOption("Toutes les chaînes", group == Groups.ALL) { group = Groups.ALL },
+            MenuOption("Chaînes françaises", group == Groups.ALL) { group = Groups.ALL },
             MenuOption("Favoris", group == Groups.FAVORITES) { group = Groups.FAVORITES },
         ) + groups.map { g -> MenuOption(g.name, g.name == group) { group = g.name; vm.liveGroup = g.name } }, onDismiss = { chooseGroup = false })
     }

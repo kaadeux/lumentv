@@ -279,7 +279,9 @@ class Library(private val http: OkHttpClient) {
     suspend fun guide(c: Catalog, offsetMinutes: Int, userAgent: String, days: Int = 3): Map<String, List<Prog>> = withContext(Dispatchers.IO) {
         val url = c.epgUrl ?: return@withContext emptyMap()
         fun since(catchupDays: Int) = System.currentTimeMillis() - maxOf(6 * 3_600_000L, catchupDays.coerceIn(0, 7) * 86_400_000L)
-        val from = since(c.channels.maxOfOrNull { it.catchupDays } ?: 0)
+        // The French channels only, as on the TV.
+        val channels = com.lumentv.data.sports.FrenchTvGuide.withGuide(c.channels, { it.name }, { it.group })
+        val from = since(channels.maxOfOrNull { it.catchupDays } ?: 0)
         val to = System.currentTimeMillis() + days * 86_400_000L
         val shift = offsetMinutes * 60_000L
         val names = HashMap<String, String>() // channelKeyName(display name) -> lowercase XMLTV id
@@ -292,8 +294,8 @@ class Library(private val http: OkHttpClient) {
         // The provider's guide out of reach: the French channels have theirs all the same.
         // Only the programmes of the list's channels are kept (by id or by name): a provider's guide of 9 000 channels
         // and 276 000 programmes was read whole into memory before, most of it for channels the list does not have.
-        val wantedIds = c.channels.mapNotNullTo(HashSet()) { it.epgId?.lowercase()?.takeIf { id -> id.isNotBlank() } }
-        val wantedNames = c.channels.mapTo(HashSet()) { channelKeyName(it.name) }
+        val wantedIds = channels.mapNotNullTo(HashSet()) { it.epgId?.lowercase()?.takeIf { id -> id.isNotBlank() } }
+        val wantedNames = channels.mapTo(HashSet()) { channelKeyName(it.name) }
         val keep = HashSet<String>()
         runCatching { open(url, userAgent).use { raw ->
             XmltvParser.parse(xml(raw), onChannel = { ch ->
@@ -307,7 +309,7 @@ class Library(private val http: OkHttpClient) {
         } }.onFailure { providerError = it }
         val matcher = EpgMatcher(progs.keys, names)
         val out = HashMap<String, List<Prog>>()
-        for (ch in c.channels) {
+        for (ch in channels) {
             val key = matcher.keyFor(null, ch.epgId, ch.name) ?: continue
             val oldest = since(ch.catchupDays)
             progs[key]?.let { out[ch.uid] = it.filter { p -> p.stop >= oldest }.sortedBy { p -> p.start }.distinctBy { p -> p.start } }

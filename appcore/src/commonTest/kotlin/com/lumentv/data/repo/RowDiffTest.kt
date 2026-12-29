@@ -80,4 +80,20 @@ class RowDiffTest {
             }
         }
     }
+
+    @Test fun longSetSaysWhatIsNew() {
+        val set = LongSet(); val r = Random(3); val real = HashSet<Long>()
+        repeat(50_000) { val n = r.nextLong(-20_000, 20_000) * if (it % 2 == 0) 1 else 3_600_000L; assertEquals(real.add(n), set.add(n)) }
+    }
+
+    @Test fun knownRowsTakeAsManyAsTheySay() {
+        for (size in listOf(0, 1, 10, 1000, 4096)) {
+            val k = KnownRows(size)
+            assertTrue(k.room >= size)
+            for (i in 1..k.room) k.put(i.toLong(), 1, i.toLong(), 0)
+            assertEquals(-1, k.take(-5L, 1))
+            for (i in 1..k.room) assertTrue(k.take(i.toLong(), 1) >= 0)
+            assertEquals(0, k.notMet().size)
+        }
+    }
 }

@@ -27,6 +27,9 @@ data class SeriesRow(@Embedded val s: SeriesEntity, val favorite: Boolean?) {
     val isFavorite get() = favorite == true
 }
 
+/** A programme without its prepared title. */
+data class ProgramLite(val id: Long, val epgKey: String, val start: Long, val stop: Long, val title: String, val description: String?)
+
 /** A channel as the guide's import reads it. */
 data class GuideChannel(val name: String, val groupName: String, val epgId: String?, val catchupDays: Int, val epgOverride: String?)
 
@@ -65,6 +68,9 @@ interface ChannelDao {
 
     @Query("SELECT c.id AS id, c.name AS name, c.epgId AS epgId, p.epgOverride AS epgOverride FROM channels c LEFT JOIN prefs p ON p.playlistId = c.playlistId AND p.kind = 'ch' AND p.uid = c.uid WHERE c.playlistId = :pid")
     suspend fun guideKeys(pid: Long): List<ChannelGuideKey>
+
+    @Query("SELECT id, name, groupName FROM channels WHERE playlistId = :pid")
+    suspend fun light(pid: Long): List<ChannelNameGroup>
 
     @Query("SELECT id, name, groupName FROM channels WHERE playlistId = :pid AND groupName IN (:groups)")
     suspend fun namesAndGroups(pid: Long, groups: List<String>): List<ChannelNameGroup>
@@ -108,12 +114,6 @@ interface ChannelDao {
 
     @Query("SELECT COUNT(*) FROM channels WHERE playlistId > 0")
     fun observeTotal(): Flow<Int>
-
-    @Query("SELECT DISTINCT LOWER(epgId) FROM channels WHERE playlistId = :pid AND epgId IS NOT NULL AND epgId != ''")
-    suspend fun epgIds(pid: Long): List<String>
-
-    @Query("SELECT nameNorm FROM channels WHERE playlistId = :pid")
-    suspend fun names(pid: Long): List<String>
 
     @Insert
     suspend fun insertAll(items: List<ChannelEntity>)
@@ -350,6 +350,10 @@ interface EpgDao {
     @Query("SELECT IFNULL(MAX(id), 0) FROM programs") suspend fun lastProgramId(): Long
     @Query("DELETE FROM programs WHERE playlistId = :pid AND id <= :last") suspend fun deleteProgramsUpTo(pid: Long, last: Long)
     @Query("DELETE FROM programs WHERE playlistId = :pid AND id > :last") suspend fun deleteProgramsAfter(pid: Long, last: Long)
+    /** The programmes there are, by pages, to compare a new guide with them ("+": read by id). */
+    @Query("SELECT id, epgKey, start, stop, title, description FROM programs WHERE +playlistId = :pid AND id > :after ORDER BY id LIMIT :limit")
+    suspend fun programPage(pid: Long, after: Long, limit: Int): List<ProgramLite>
+    @Query("DELETE FROM programs WHERE id IN (:ids)") suspend fun deleteProgramIds(ids: List<Long>)
     @Query("DELETE FROM epg_channels WHERE playlistId = :pid") suspend fun deleteChannels(pid: Long)
     @Query("DELETE FROM programs WHERE stop < :before") suspend fun deleteOlderThan(before: Long)
     @Query("DELETE FROM programs") suspend fun clearPrograms()
