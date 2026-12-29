@@ -27,6 +27,9 @@ data class SeriesRow(@Embedded val s: SeriesEntity, val favorite: Boolean?) {
     val isFavorite get() = favorite == true
 }
 
+/** A channel as the guide's import reads it. */
+data class GuideChannel(val name: String, val groupName: String, val epgId: String?, val catchupDays: Int, val epgOverride: String?)
+
 data class GroupCount(val groupName: String, val count: Int, val firstNumber: Int)
 
 private const val CH_SELECT = """
@@ -63,14 +66,20 @@ interface ChannelDao {
     @Query("SELECT c.id AS id, c.name AS name, c.epgId AS epgId, p.epgOverride AS epgOverride FROM channels c LEFT JOIN prefs p ON p.playlistId = c.playlistId AND p.kind = 'ch' AND p.uid = c.uid WHERE c.playlistId = :pid")
     suspend fun guideKeys(pid: Long): List<ChannelGuideKey>
 
-    @Query("SELECT id, name, groupName FROM channels WHERE playlistId = :pid")
-    suspend fun namesAndGroups(pid: Long): List<ChannelNameGroup>
+    @Query("SELECT id, name, groupName FROM channels WHERE playlistId = :pid AND groupName IN (:groups)")
+    suspend fun namesAndGroups(pid: Long, groups: List<String>): List<ChannelNameGroup>
 
     @Query("$CH_SELECT WHERE c.id IN (:ids) AND IFNULL(p.hidden, 0) = 0")
     suspend fun byIds(ids: List<Long>): List<ChannelRow>
 
-    @Query("$CH_SELECT WHERE c.playlistId = :pid AND (:group IS NULL OR c.groupName = :group) ORDER BY c.number")
-    suspend fun inGroup(pid: Long, group: String?): List<ChannelRow>
+    // Two queries, not "(:group IS NULL OR …)": with it the database cannot use its index and reads the whole list each time.
+    suspend fun inGroup(pid: Long, group: String?): List<ChannelRow> = if (group == null) allOf(pid) else ofGroup(pid, group)
+
+    @Query("$CH_SELECT WHERE c.playlistId = :pid ORDER BY c.number")
+    suspend fun allOf(pid: Long): List<ChannelRow>
+
+    @Query("$CH_SELECT WHERE c.playlistId = :pid AND c.groupName = :group ORDER BY c.number")
+    suspend fun ofGroup(pid: Long, group: String): List<ChannelRow>
 
     @Query("$CH_SELECT WHERE c.playlistId = :pid AND p.favorite = 1 ORDER BY p.favOrder, c.number")
     suspend fun favorites(pid: Long): List<ChannelRow>
@@ -84,7 +93,7 @@ interface ChannelDao {
     @Query("$CH_SELECT WHERE c.playlistId = :pid AND c.uid = :uid LIMIT 1")
     suspend fun byUid(pid: Long, uid: String): ChannelRow?
 
-    @Query("$CH_SELECT WHERE c.nameNorm LIKE '%' || :q || '%' AND IFNULL(p.hidden, 0) = 0 ORDER BY LENGTH(c.nameNorm), c.number LIMIT :limit")
+    @Query("$CH_SELECT WHERE c.playlistId > 0 AND c.nameNorm LIKE '%' || :q || '%' AND IFNULL(p.hidden, 0) = 0 ORDER BY LENGTH(c.nameNorm), c.number LIMIT :limit")
     suspend fun search(q: String, limit: Int): List<ChannelRow>
 
     /** Channels whose name holds a date such as "(2026-10-30 17:28:00)": pay-per-view event channels. */
@@ -97,7 +106,7 @@ interface ChannelDao {
     @Query("SELECT COUNT(*) FROM channels WHERE playlistId = :pid")
     suspend fun count(pid: Long): Int
 
-    @Query("SELECT COUNT(*) FROM channels")
+    @Query("SELECT COUNT(*) FROM channels WHERE playlistId > 0")
     fun observeTotal(): Flow<Int>
 
     @Query("SELECT DISTINCT LOWER(epgId) FROM channels WHERE playlistId = :pid AND epgId IS NOT NULL AND epgId != ''")
@@ -111,6 +120,27 @@ interface ChannelDao {
 
     @Query("DELETE FROM channels WHERE playlistId = :pid")
     suspend fun deleteFor(pid: Long)
+
+    /**
+     * A list being loaded is written aside, under its id made negative ([PlaylistRepository]): this hands its channels
+     * to the list, once complete. The searches over every list leave the negative ones out.
+     */
+    @Query("UPDATE channels SET playlistId = :pid WHERE playlistId = :staged")
+    suspend fun adopt(staged: Long, pid: Long)
+
+    /** The rows by pages, to compare a reload with them (RowDiff). "+": read by id, no sort. */
+    @Query("SELECT * FROM channels WHERE +playlistId = :pid AND id > :after ORDER BY id LIMIT :limit")
+    suspend fun page(pid: Long, after: Long, limit: Int): List<ChannelEntity>
+
+    @Query("DELETE FROM channels WHERE id IN (:ids)")
+    suspend fun deleteIds(ids: List<Long>)
+
+    @Update(entity = ChannelEntity::class)
+    suspend fun renumber(rows: List<com.lumentv.data.repo.RowNumber>)
+
+    /** What the guide's import needs of each channel, and nothing else. */
+    @Query("SELECT c.name AS name, c.groupName AS groupName, c.epgId AS epgId, c.catchupDays AS catchupDays, p.epgOverride AS epgOverride FROM channels c LEFT JOIN prefs p ON p.playlistId = c.playlistId AND p.kind = 'ch' AND p.uid = c.uid WHERE c.playlistId = :pid ORDER BY c.number")
+    suspend fun forGuide(pid: Long): List<GuideChannel>
 }
 
 /** One film or series for the search index (VodLite of :shared, which Room cannot read from another module on iOS). */
@@ -123,12 +153,12 @@ private const val OTHER_LANGUAGES = "'DE', 'NL', 'GR', 'SC', 'SE', 'NO', 'DK', '
 
 @Dao
 interface VodDao {
-    /** The index's titles: not the copies written for another language ("DE - …"), which it leaves out anyway. */
-    @Query("SELECT id, uid, name, category, year, rating FROM movies WHERE playlistId = :pid AND NOT ((name GLOB '[A-Z][A-Z] - *' OR name GLOB '[A-Z][A-Z]|*' OR name GLOB '[A-Z][A-Z] |*' OR name GLOB '[A-Z][A-Z]-[A-Z]* - *') AND substr(name, 1, 2) IN ($OTHER_LANGUAGES))")
-    suspend fun movieIndex(pid: Long): List<VodIndexRow>
+    /** The index's titles, a page at a time after the row [after] ("+": by id, no sort): not the copies written for another language ("DE - …"), which it leaves out anyway. */
+    @Query("SELECT id, uid, name, category, year, rating FROM movies WHERE +playlistId = :pid AND id > :after AND NOT ((name GLOB '[A-Z][A-Z] - *' OR name GLOB '[A-Z][A-Z]|*' OR name GLOB '[A-Z][A-Z] |*' OR name GLOB '[A-Z][A-Z]-[A-Z]* - *') AND substr(name, 1, 2) IN ($OTHER_LANGUAGES)) ORDER BY id LIMIT :limit")
+    suspend fun movieIndex(pid: Long, after: Long, limit: Int): List<VodIndexRow>
 
-    @Query("SELECT id, uid, name, category, year, rating FROM series WHERE playlistId = :pid AND NOT ((name GLOB '[A-Z][A-Z] - *' OR name GLOB '[A-Z][A-Z]|*' OR name GLOB '[A-Z][A-Z] |*' OR name GLOB '[A-Z][A-Z]-[A-Z]* - *') AND substr(name, 1, 2) IN ($OTHER_LANGUAGES))")
-    suspend fun seriesIndex(pid: Long): List<VodIndexRow>
+    @Query("SELECT id, uid, name, category, year, rating FROM series WHERE +playlistId = :pid AND id > :after AND NOT ((name GLOB '[A-Z][A-Z] - *' OR name GLOB '[A-Z][A-Z]|*' OR name GLOB '[A-Z][A-Z] |*' OR name GLOB '[A-Z][A-Z]-[A-Z]* - *') AND substr(name, 1, 2) IN ($OTHER_LANGUAGES)) ORDER BY id LIMIT :limit")
+    suspend fun seriesIndex(pid: Long, after: Long, limit: Int): List<VodIndexRow>
 
     @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
         WHERE m.id IN (:ids)""")
@@ -144,12 +174,19 @@ interface VodDao {
     @Query("SELECT category, COUNT(*) AS count, MIN(number) AS firstNumber FROM movies WHERE playlistId = :pid GROUP BY category ORDER BY firstNumber")
     suspend fun movieCategories(pid: Long): List<CategoryCount>
 
-    @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
-        WHERE m.playlistId = :pid AND (:category IS NULL OR m.category = :category) ORDER BY m.number""")
-    suspend fun movies(pid: Long, category: String?): List<MovieRow>
+    // Two queries: see ChannelDao.inGroup (ten rows of the home read 218 000 films each, a core of the TV busy for seconds).
+    suspend fun movies(pid: Long, category: String?): List<MovieRow> = if (category == null) allMovies(pid) else moviesIn(pid, category)
 
     @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
-        WHERE m.playlistId = :pid ORDER BY m.addedAt DESC, m.number DESC LIMIT :limit""")
+        WHERE m.playlistId = :pid ORDER BY m.number""")
+    suspend fun allMovies(pid: Long): List<MovieRow>
+
+    @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
+        WHERE m.playlistId = :pid AND m.category = :category ORDER BY m.number""")
+    suspend fun moviesIn(pid: Long, category: String): List<MovieRow>
+
+    @Query("""SELECT m.*, p.favorite AS favorite FROM movies m LEFT JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
+        WHERE m.id IN (SELECT id FROM movies WHERE playlistId = :pid ORDER BY addedAt DESC, number DESC LIMIT :limit) ORDER BY m.addedAt DESC, m.number DESC""")
     suspend fun recentMovies(pid: Long, limit: Int): List<MovieRow>
 
     @Query("""SELECT m.*, p.favorite AS favorite FROM movies m JOIN prefs p ON p.playlistId = m.playlistId AND p.kind = 'mv' AND p.uid = m.uid
@@ -164,19 +201,28 @@ interface VodDao {
         WHERE m.playlistId = :pid AND m.uid = :uid LIMIT 1""")
     suspend fun movieByUid(pid: Long, uid: String): MovieRow?
 
-    @Query("""SELECT m.*, NULL AS favorite FROM movies m WHERE m.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(m.nameNorm) LIMIT :limit""")
+    @Query("""SELECT m.*, NULL AS favorite FROM movies m WHERE m.playlistId > 0 AND m.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(m.nameNorm) LIMIT :limit""")
     suspend fun searchMovies(q: String, limit: Int): List<MovieRow>
 
     @Query("""SELECT s.*, p.favorite AS favorite FROM series s LEFT JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
-        WHERE s.playlistId = :pid ORDER BY s.updatedAt DESC, s.number LIMIT :limit""")
+        WHERE s.id IN (SELECT id FROM series WHERE playlistId = :pid ORDER BY updatedAt DESC, number LIMIT :limit) ORDER BY s.updatedAt DESC, s.number""")
     suspend fun recentSeries(pid: Long, limit: Int): List<SeriesRow>
 
     @Query("SELECT category, COUNT(*) AS count, MIN(number) AS firstNumber FROM series WHERE playlistId = :pid GROUP BY category ORDER BY firstNumber")
     suspend fun seriesCategories(pid: Long): List<CategoryCount>
 
+    // Two queries: see ChannelDao.inGroup (ten rows of the home read 218 000 films each, a core of the TV busy for seconds).
+    suspend fun series(pid: Long, category: String?): List<SeriesRow> = if (category == null) allSeries(pid) else seriesIn(pid, category)
+
+    /** Without the summaries: the grid shows none, and 47 000 of them are most of what these rows weigh. */
+    @Query("""SELECT s.id, s.playlistId, s.uid, s.seriesId, s.name, s.nameNorm, s.category, s.cover, NULL AS plot, s.rating, s.year, s.number, s.tmdb, s.updatedAt, s.backdrop, p.favorite AS favorite
+        FROM series s LEFT JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
+        WHERE s.playlistId = :pid ORDER BY s.number""")
+    suspend fun allSeries(pid: Long): List<SeriesRow>
+
     @Query("""SELECT s.*, p.favorite AS favorite FROM series s LEFT JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
-        WHERE s.playlistId = :pid AND (:category IS NULL OR s.category = :category) ORDER BY s.number""")
-    suspend fun series(pid: Long, category: String?): List<SeriesRow>
+        WHERE s.playlistId = :pid AND s.category = :category ORDER BY s.number""")
+    suspend fun seriesIn(pid: Long, category: String): List<SeriesRow>
 
     @Query("""SELECT s.*, p.favorite AS favorite FROM series s JOIN prefs p ON p.playlistId = s.playlistId AND p.kind = 'se' AND p.uid = s.uid
         WHERE p.favorite = 1 ORDER BY p.favOrder""")
@@ -186,7 +232,7 @@ interface VodDao {
         WHERE s.playlistId = :pid AND s.uid = :uid LIMIT 1""")
     suspend fun seriesByUid(pid: Long, uid: String): SeriesRow?
 
-    @Query("""SELECT s.*, NULL AS favorite FROM series s WHERE s.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(s.nameNorm) LIMIT :limit""")
+    @Query("""SELECT s.*, NULL AS favorite FROM series s WHERE s.playlistId > 0 AND s.nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(s.nameNorm) LIMIT :limit""")
     suspend fun searchSeries(q: String, limit: Int): List<SeriesRow>
 
     /** Titles of one playlist containing [q], for the copies of a title: the search's 80, all playlists together, missed some of "Elle". */
@@ -214,13 +260,13 @@ interface VodDao {
     @Query("SELECT season FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid AND (season > :season OR (season = :season AND episode > :episode))")
     suspend fun seasonsAfter(pid: Long, seriesUid: String, season: Int, episode: Int): List<Int>
 
-    @Query("SELECT * FROM episodes WHERE nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(nameNorm) LIMIT :limit")
+    @Query("SELECT * FROM episodes WHERE playlistId > 0 AND nameNorm LIKE '%' || :q || '%' ORDER BY LENGTH(nameNorm) LIMIT :limit")
     suspend fun searchEpisodes(q: String, limit: Int): List<EpisodeEntity>
 
-    @Query("SELECT COUNT(*) FROM movies")
+    @Query("SELECT COUNT(*) FROM movies WHERE playlistId > 0")
     fun observeMovieTotal(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM series")
+    @Query("SELECT COUNT(*) FROM series WHERE playlistId > 0")
     fun observeSeriesTotal(): Flow<Int>
 
     @Insert suspend fun insertMovies(items: List<MovieEntity>)
@@ -230,6 +276,19 @@ interface VodDao {
     @Query("DELETE FROM movies WHERE playlistId = :pid") suspend fun deleteMovies(pid: Long)
     @Query("DELETE FROM series WHERE playlistId = :pid") suspend fun deleteSeries(pid: Long)
     @Query("DELETE FROM episodes WHERE playlistId = :pid") suspend fun deleteEpisodes(pid: Long)
+    @Query("SELECT * FROM movies WHERE +playlistId = :pid AND id > :after ORDER BY id LIMIT :limit") suspend fun moviePage(pid: Long, after: Long, limit: Int): List<MovieEntity>
+    @Query("SELECT * FROM series WHERE +playlistId = :pid AND id > :after ORDER BY id LIMIT :limit") suspend fun seriesPage(pid: Long, after: Long, limit: Int): List<SeriesEntity>
+    @Query("DELETE FROM movies WHERE id IN (:ids)") suspend fun deleteMovieIds(ids: List<Long>)
+    @Query("DELETE FROM series WHERE id IN (:ids)") suspend fun deleteSeriesIds(ids: List<Long>)
+    /** The episodes kept of series that changed: read again when the series is opened. */
+    @Query("DELETE FROM episodes WHERE playlistId = :pid AND seriesUid IN (SELECT uid FROM series WHERE id IN (:ids))") suspend fun deleteEpisodesOfIds(pid: Long, ids: List<Long>)
+    @Update(entity = MovieEntity::class) suspend fun renumberMovies(rows: List<com.lumentv.data.repo.RowNumber>)
+    @Update(entity = SeriesEntity::class) suspend fun renumberSeries(rows: List<com.lumentv.data.repo.RowNumber>)
+
+    /** See ChannelDao.adopt. */
+    @Query("UPDATE movies SET playlistId = :pid WHERE playlistId = :staged") suspend fun adoptMovies(staged: Long, pid: Long)
+    @Query("UPDATE series SET playlistId = :pid WHERE playlistId = :staged") suspend fun adoptSeries(staged: Long, pid: Long)
+    @Query("UPDATE episodes SET playlistId = :pid WHERE playlistId = :staged") suspend fun adoptEpisodes(staged: Long, pid: Long)
     @Query("DELETE FROM episodes WHERE playlistId = :pid AND seriesUid = :seriesUid")
     suspend fun deleteEpisodesOf(pid: Long, seriesUid: String)
 }
@@ -410,11 +469,19 @@ interface RatingDao {
 
 @Dao
 interface TitleDao {
-    @Query("SELECT * FROM titles WHERE playlistId = :pid AND stamp = :stamp ORDER BY seq")
-    suspend fun of(pid: Long, stamp: Long): List<TitleEntity>
+    /** A page of the titles, after the row [after]: 76 000 of them read at once doubled the app's memory at each start. */
+    @Query("SELECT * FROM titles WHERE playlistId = :pid AND stamp = :stamp AND seq > :after ORDER BY seq LIMIT :limit")
+    suspend fun of(pid: Long, stamp: Long, after: Long, limit: Int): List<TitleEntity>
 
     @Insert
     suspend fun insert(items: List<TitleEntity>)
+
+    /** After a reload that changed a few titles: the others stay, under the list's new date. */
+    @Query("UPDATE titles SET stamp = :stamp WHERE playlistId = :pid")
+    suspend fun restamp(pid: Long, stamp: Long)
+
+    @Query("DELETE FROM titles WHERE playlistId = :pid AND series = :series AND vodId IN (:ids)")
+    suspend fun deleteIds(pid: Long, series: Boolean, ids: List<Long>)
 
     @Query("DELETE FROM titles WHERE playlistId = :pid")
     suspend fun deleteFor(pid: Long)

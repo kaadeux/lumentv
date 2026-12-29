@@ -79,4 +79,12 @@ class SportsTest {
         // A team sport needs two teams to be a match.
         assertNull(EventParser.parse("Football : Premier League"))
     }
+
+    /** The quick look at the group must never lose a channel the full one keeps. */
+    @Test fun aGroupIsLeftOutOnlyWhenNoneOfItsChannelsIsFrench() {
+        val groups = listOf("FR| SPORTS HD", "FR| FRANCE FHD", "UK| SPORT", "4K | SPORT", "VIP| CANAL+", "World live sports", "AR| SPORTS", "SP| DEPORTES",
+            "EN FRANCE", "Sans catégorie", "BEIN SPORTS ARABIC", "US SPORT", "8K| CHANNELS", "رياضة")
+        val names = listOf("FR| CANAL+ FOOT FHD", "CANAL+ SPORT", "UK| SKY SPORTS", "SP| CANAL+ FOOT FHD", "4K | LIGUE 1+", "beIN 1", "Arsenal v Chelsea", "EUROSPORT EN FRANCE")
+        for (g in groups) if (names.any { com.lumentv.data.sports.FrenchTvGuide.french(it, g) }) org.junit.Assert.assertTrue(g, com.lumentv.data.sports.FrenchTvGuide.frenchGroup(g))
+    }
 }

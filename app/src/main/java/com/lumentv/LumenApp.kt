@@ -123,7 +123,7 @@ class LumenApp : Application(), ImageLoaderFactory {
                     val trace = if (x.reason == android.app.ApplicationExitInfo.REASON_ANR)
                         runCatching { x.traceInputStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty().take(30_000) else ""
                     com.lumentv.core.CrashReports.recordText(file, "$kind : ${x.description.orEmpty()}",
-                        "processus ${x.processName} · mémoire ${x.pss / 1024} Mo\n$trace", app, x.timestamp)
+                        "processus ${x.processName} · mémoire ${x.pss / 1024} Mo · ${if (x.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) "à l'écran" else "en arrière-plan"} (${x.importance})\n$trace", app, x.timestamp)
                 }
                 prefs.edit().putLong("exitsSeen", maxOf(since, exits.maxOfOrNull { it.timestamp } ?: System.currentTimeMillis())).apply()
             }
@@ -164,19 +164,6 @@ class LumenApp : Application(), ImageLoaderFactory {
                 })
             }
             graph.transfers.resumePending()
-            val s = graph.settings.current()
-            // The list in use: a list removed since would have its (empty) index built instead of the real one.
-            val lists = graph.playlists.all()
-            (s.activePlaylistId.takeIf { id -> lists.any { it.id == id } } ?: lists.firstOrNull()?.id)?.let {
-                // Ready before the viewer opens Films or the search: the library's index (titles in memory).
-                runCatching { graph.index.of(it) }
-                // The sports (a 9 MB guide when older than 12 h) wait for the first screen to be drawn and used.
-                graph.appScope.launch { kotlinx.coroutines.delay(8_000); graph.sports.prewarm(it) }
-            }
-            // Lists saved before v4 lack the series' TMDB ids (recap / intro buttons): reload them once.
-            graph.playlists.all().filter { it.type == com.lumentv.data.db.PlaylistType.XTREAM && it.seriesCount > 0 }.forEach { p ->
-                if (graph.db.vod().seriesWithTmdb(p.id) == 0) graph.playlists.refresh(p.id)
-            }
         }
     }
 

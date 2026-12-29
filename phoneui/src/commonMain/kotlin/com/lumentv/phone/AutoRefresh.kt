@@ -21,14 +21,21 @@ object AutoRefresh {
     private var started = false
     private var core: AppCore? = null
     /** Players open now (full screen, preview, mini player): a return to the app waits for them to close. */
-    private var players = 0
+    @kotlin.concurrent.Volatile private var players = 0
     private var pending = false
 
     fun start(core: AppCore) {
         if (started) return
         started = true
         this.core = core
-        core.scope.launch { check(core) }
+        core.playlists.playing = { players > 0 }
+        // One heavy thing at a time: the first screen and its titles, then the reload; the search when its screen opens. Together, they
+        // took the TV to 830 MB and the app froze two minutes after it was opened (the parents' TV, December 2026).
+        core.scope.launch {
+            running.lock()
+            try { delay(2_000); active(core)?.let { runCatching { core.index.of(it) } } } finally { running.unlock() }
+            check(core)
+        }
         // Whose device a crash report comes from: the profile signed in, and this device's id.
         com.lumentv.core.CrashReports.deviceId = core.platform.deviceId
         core.scope.launch { core.profile.state.collect { com.lumentv.core.CrashReports.profile = it.name.orEmpty() } }
@@ -37,15 +44,12 @@ object AutoRefresh {
             delay(5_000)
             com.lumentv.core.CrashReports.send(com.lumentv.core.CrashReports.fileIn(core.platform.filesDir), core.platform.http, core.platform.syncUrl)
         }
-        // The search ready before the viewer opens it, once the first screen is drawn.
-        core.scope.launch { delay(10_000); prewarm(core) }
     }
 
-    /** The search of the list in use readied in the background (done again only after a reload). */
-    private suspend fun prewarm(core: AppCore) {
+    /** The list in use: one removed since would have its (empty) index built instead of the real one. */
+    private suspend fun active(core: AppCore): Long? {
         val lists = core.playlists.all()
-        val pid = core.settings.current().activePlaylistId.takeIf { id -> lists.any { it.id == id } } ?: lists.firstOrNull()?.id ?: return
-        core.library.prewarmSearch(pid, core.epg, core.index)
+        return core.settings.current().activePlaylistId.takeIf { id -> lists.any { it.id == id } } ?: lists.firstOrNull()?.id
     }
 
     /** The app comes back from the background: the lists that are due, once no stream plays any more. */
@@ -79,6 +83,5 @@ object AutoRefresh {
         } finally {
             running.unlock()
         }
-        prewarm(core)
     }
 }

@@ -44,7 +44,7 @@ data class PlaylistEntity(
 
 @Entity(
     tableName = "channels",
-    indices = [Index("playlistId", "groupName"), Index("playlistId", "uid"), Index("nameNorm")],
+    indices = [Index("playlistId", "groupName", "number"), Index("playlistId", "uid")],
 )
 data class ChannelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -68,7 +68,10 @@ data class ChannelEntity(
     val catchupSource: String? = null,
 )
 
-@Entity(tableName = "movies", indices = [Index("playlistId", "category"), Index("playlistId", "uid"), Index("nameNorm")])
+// The categories with their first number, and the newest titles, are read from the index alone: without it each row of
+// the home went through the 218 000 films (a third of the processor time of the Films page, December 2026). None on
+// nameNorm: its searches look inside the name, which an index does not help.
+@Entity(tableName = "movies", indices = [Index("playlistId", "category", "number"), Index("playlistId", "addedAt", "number"), Index("playlistId", "uid")])
 data class MovieEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,
@@ -86,7 +89,7 @@ data class MovieEntity(
     val number: Int,
 )
 
-@Entity(tableName = "series", indices = [Index("playlistId", "category"), Index("playlistId", "uid"), Index("nameNorm")])
+@Entity(tableName = "series", indices = [Index("playlistId", "category", "number"), Index("playlistId", "updatedAt", "number"), Index("playlistId", "uid")])
 data class SeriesEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,

@@ -44,7 +44,8 @@ class SportsRepository(
     private suspend fun frenchChannels(pid: Long): List<ChannelRow> = frenchLock.withLock {
         val version = "${db.playlists().get(pid)?.lastRefresh}:${library.changes.value}"
         french?.let { (p, v, list) -> if (p == pid && v == version) return@withLock list }
-        val ids = db.channels().namesAndGroups(pid).filter { FrenchTvGuide.french(it.name, it.groupName) }.map { it.id }
+        val groups = db.channels().groups(pid).map { it.groupName }.filter { FrenchTvGuide.frenchGroup(it) }
+        val ids = groups.chunked(400).flatMap { db.channels().namesAndGroups(pid, it) }.filter { FrenchTvGuide.french(it.name, it.groupName) }.map { it.id }
         ids.chunked(500).flatMap { db.channels().byIds(it) }.sortedBy { it.ch.number }.also { french = Triple(pid, version, it) }
     }
 
@@ -140,12 +141,6 @@ class SportsRepository(
             // French channels only: the panel is for a French family.
             Game(f, chosen.distinctBy { it.ch.id }.filter { FrenchTvGuide.french(it.ch.name, it.ch.groupName) }, tv?.channel, tv?.start ?: 0)
         }
-    }
-
-    /** Computes the list in the background at start-up, so the panel opens without waiting. */
-    suspend fun prewarm(pid: Long) {
-        runCatching { frenchGuide.refresh() }
-        runCatching { games(pid, SportPrefs.of(settings.current())) }
     }
 
     /** Every club and nation of the chosen competitions, for the team filter (even those not playing in the period). */

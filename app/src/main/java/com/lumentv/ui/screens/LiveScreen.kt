@@ -2,6 +2,7 @@
 
 package com.lumentv.ui.screens
 
+import kotlinx.coroutines.flow.collectLatest
 import com.lumentv.ui.glassPill
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.graphics.Color
@@ -100,7 +101,8 @@ fun LiveScreen(vm: MainViewModel) {
     val channels by produceState<List<ChannelRow>?>(null, p.id, group, changes, settings.showHidden, settings.sort, p.lastRefresh, locked) {
         value = if (group == Groups.START) null else if (locked) emptyList() else vm.graph.library.channels(p.id, group, settings.showHidden, settings.sort)
     }
-    var focused by remember { mutableStateOf<ChannelRow?>(null) }
+    // Read by LivePane only: read here, each move made the whole screen again (46 ms a frame on a TV).
+    val focused = remember { mutableStateOf<ChannelRow?>(null) }
     var filter by remember(p.id, group) { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<ChannelRow?>(null) }
     var groupMenu by remember { mutableStateOf<GroupInfo?>(null) }
@@ -147,7 +149,7 @@ fun LiveScreen(vm: MainViewModel) {
                                     else { PreviewStream.stop(); PlayerLauncher.live(context, row.ch.id, group) }
                                 },
                                 onLongClick = { menuFor = row },
-                                onFocus = { focused = row },
+                                onFocus = { focused.value = row },
                                 onMore = if (phone) ({ menuFor = row }) else null,
                             )
                         }
@@ -196,12 +198,9 @@ fun LiveScreen(vm: MainViewModel) {
             }
         }
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            Column(Modifier.weight(0.46f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(Color(0x99141416)).padding(10.dp)) { channelColumn() }
+            Column(Modifier.weight(0.46f).fillMaxHeight().background(Color(0xFF111113), RoundedCornerShape(18.dp)).padding(10.dp)) { channelColumn() }
             Column(Modifier.weight(0.54f).fillMaxHeight()) {
-                val f = focused
-                if (f == null) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Palette.Panel), contentAlignment = Alignment.Center) {
-                    Text("Choisissez une chaîne", color = Palette.TextDim, style = MaterialTheme.typography.bodyLarge)
-                } else LivePreview(vm, f, epgVersion)
+                LivePane(vm, focused, epgVersion)
             }
         }
     }
@@ -351,6 +350,21 @@ fun timeRange(start: Long, stop: Long): String {
 }
 
 
+/** The right side of the screen: it follows the focused channel once it rests, so a quick scroll is not slowed by it. */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.LivePane(vm: MainViewModel, focused: androidx.compose.runtime.State<ChannelRow?>, epgVersion: Int) {
+    val shown by produceState(focused.value, focused) {
+        androidx.compose.runtime.snapshotFlow { focused.value }.collectLatest { row ->
+            if (value != null) kotlinx.coroutines.delay(150)
+            value = row
+        }
+    }
+    val f = shown
+    if (f == null) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Palette.Panel), contentAlignment = Alignment.Center) {
+        Text("Choisissez une chaîne", color = Palette.TextDim, style = MaterialTheme.typography.bodyLarge)
+    } else LivePreview(vm, f, epgVersion)
+}
+
 /** The focused channel, large: what is on (with its progress) over a tinted card, then what comes next. */
 @Composable
 private fun androidx.compose.foundation.layout.ColumnScope.LivePreview(vm: MainViewModel, row: ChannelRow, epgVersion: Int) {
@@ -360,8 +374,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.LivePreview(vm: MainV
     }
     val now = programs.firstOrNull()
     // The channel itself plays in the card once the focus rests on it; its programme is written over the picture.
-    Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))
-        .background(Brush.linearGradient(listOf(Color(0xFF2A1E19), Color(0xFF15161A), Color(0xFF101114))))) {
+    // No background of its own: the video, or its cover, always fills it (drawn twice, it was a quarter of each frame).
+    Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))) {
         LiveVideo(vm, row)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x99000000), 0.25f to Color.Transparent, 0.45f to Color.Transparent, 1f to Color(0xEE000000))))
         Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {

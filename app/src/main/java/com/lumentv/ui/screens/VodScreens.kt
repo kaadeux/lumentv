@@ -155,7 +155,8 @@ fun MoviesScreen(vm: MainViewModel) {
     }
     val progress = remember(history) { history.filter { it.kind == HistoryKind.MOVIE }.associateBy { it.uid } }
     // One title whatever its copy: a film started in 4K shows its progress on the French copy too (same title and year).
-    fun titleOf(name: String) = com.lumentv.core.Featured.baseTitle(name) + "|" + com.lumentv.core.Featured.yearOf(null, name)
+    val titles = remember { HashMap<String, String>() } // each name cleaned once, not at every drawing of the rows
+    fun titleOf(name: String) = titles.getOrPut(name) { com.lumentv.core.Featured.baseTitle(name) + "|" + com.lumentv.core.Featured.yearOf(null, name) }
     val byTitle = remember(progress) { HashMap<String, HistoryEntity>().also { m -> progress.values.forEach { h -> val k = titleOf(h.title); if ((m[k]?.watchedAt ?: -1) < h.watchedAt) m[k] = h } } }
     fun progressOf(r: MovieRow) = progress[r.m.uid] ?: byTitle[titleOf(r.m.name)]
     var filter by androidx.compose.runtime.saveable.rememberSaveable(p.id, cat) { mutableStateOf("") }
@@ -274,16 +275,18 @@ fun SeriesScreen(vm: MainViewModel) {
     @Suppress("UNCHECKED_CAST") val cats by produceState(vm.memo["cats:s:${p.id}:${settings.showHidden}"] as? List<CategoryCount>, p.id, changes, settings.showHidden) {
         value = vm.graph.library.seriesCategories(p.id, settings.showHidden).also { vm.memo["cats:s:${p.id}:${settings.showHidden}"] = it }
     }
-    val series by produceState<List<SeriesRow>?>(null, p.id, cat, changes) {
+    var filter by androidx.compose.runtime.saveable.rememberSaveable(p.id, cat) { mutableStateOf("") }
+    val featured = cat == ALL && filter.isBlank()
+    // Not under the home, which shows its own rows: all 47 000 series were read behind it each time it opened.
+    val series by produceState<List<SeriesRow>?>(null, p.id, cat, changes, featured) {
         value = null
+        if (featured) return@produceState
         value = when (cat) { ALL, RECENT2 -> vm.graph.library.series(p.id, null); RECENT -> vm.graph.library.recentSeries(p.id); else -> vm.graph.library.series(p.id, cat) }
     }
-    var filter by androidx.compose.runtime.saveable.rememberSaveable(p.id, cat) { mutableStateOf("") }
     // Put forward above "Toutes les séries": new or with new episodes, best rated, more of the last series watched.
     val lastSeries = remember(history, p.id) { history.firstOrNull { it.kind == HistoryKind.EPISODE && it.playlistId == p.id }?.parentUid }
     val ratings by vm.ratings.collectAsStateWithLifecycle()
     val shelves = memoFlow(vm, "shelves:s:${p.id}", p.id, p.lastRefresh, changes, lastSeries, ratings) { vm.graph.discover.series(p.id, history, ratings) }
-    val featured = cat == ALL && filter.isBlank()
     val phone = com.lumentv.ui.LocalPhone.current
     val seeKey = "seeall:s:${p.id}"
     @Suppress("UNCHECKED_CAST") var open by remember(p.id) { mutableStateOf(vm.memo[seeKey] as? OpenSeeAll<SeriesRow>) }

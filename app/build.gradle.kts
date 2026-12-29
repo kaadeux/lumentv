@@ -17,8 +17,8 @@ android {
         minSdk = 23
         targetSdk = 34
         // Raise versionCode on every release: installed copies only accept a higher one as an update.
-        versionCode = 124
-        versionName = "2.6.57"
+        versionCode = 125
+        versionName = "2.6.58"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // FFmpeg's native code only for ARM: every TV, box and phone it runs on (x86 would double the APK for nothing).
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }

@@ -69,7 +69,7 @@ class AppCore(val db: AppDatabase, val settings: SettingsStore, val platform: Pl
     val historyNotice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     init {
         playlists.onFirstLoad = { id -> historyTransfer.adopt(id)?.let { historyNotice.value = it } }
-        playlists.onRefreshed = { id -> index.of(id) }
+        playlists.onRefreshed = { id, changes -> index.follow(id, changes) }
     }
     /** Which French channel shows each game, days ahead (xmltvfr.fr, sports channels only, twice a day at most). */
     val frenchGuide = FrenchTvGuide(platform.http, TextFile(platform.cacheDir + "/sports_tv.json"), platform.utf8XmlReader)

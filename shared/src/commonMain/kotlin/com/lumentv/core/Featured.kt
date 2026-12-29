@@ -227,5 +227,6 @@ object Featured {
 
     /** One per title, without the foreign copies and hidden categories, at most [ROW]. */
     fun <T> clean(list: List<T>, name: (T) -> String, category: (T) -> String, hidden: Set<String> = emptySet()): List<T> =
-        list.filter { !foreign(name(it), category(it)) && category(it) !in hidden }.distinctBy { baseTitle(name(it)) }.take(ROW)
+        // One title after another, until the row is full: a category of 10 000 films was cleaned whole for its first few.
+        list.asSequence().filter { !foreign(name(it), category(it)) && category(it) !in hidden }.distinctBy { baseTitle(name(it)) }.take(ROW).toList()
 }

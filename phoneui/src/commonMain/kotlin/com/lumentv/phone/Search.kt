@@ -73,6 +73,8 @@ internal fun SearchHome(core: AppCore, p: PlaylistEntity, player: VideoPlayer, o
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
+    // Readied while the viewer types, not at each start of the app.
+    LaunchedEffect(p.id) { core.scope.launch { core.library.prewarmSearch(p.id, core.epg, core.index) } }
     LaunchedEffect(query) {
         LastSearch.query = query
         if (query.trim().length < 2) { results = null; LastSearch.results = null; return@LaunchedEffect }

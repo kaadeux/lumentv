@@ -160,6 +160,10 @@ class FrenchTvGuide(private val http: Http, private val cacheFile: TextFile, pri
             return words.none { it in foreign } && !englishGame.containsMatchIn(name)
         }
 
+        /** False when no channel of this group can be [french], whatever its name: a list's 300 groups are asked, not its 51 000 channels. */
+        fun frenchGroup(group: String): Boolean = frenchOrPlain(group) && group.none { it in '؀'..'ۿ' } &&
+            com.lumentv.core.normalize(group).split(' ').none { it in foreign }
+
         // Made once: built at each call, they took seconds over the 56 000 channels of a big list.
         private val englishGame = Regex("\\S \\bv\\b \\S")
         private val countryPrefix = Regex("^\\s*([A-Za-z0-9]{2,3})\\s*[|:]")

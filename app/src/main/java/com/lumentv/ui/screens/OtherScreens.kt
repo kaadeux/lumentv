@@ -137,6 +137,8 @@ fun SearchScreen(vm: MainViewModel) {
     val context = LocalContext.current
     var query by remember { mutableStateOf(vm.lastSearch) }
     var tab by remember { mutableStateOf(vm.searchTab) }
+    // Readied while the viewer types (8 s on a big list), not at each start of the app: it took 200 MB for a moment.
+    LaunchedEffect(Unit) { vm.active.value?.id?.let { pid -> vm.graph.appScope.launch { vm.graph.library.prewarmSearch(pid, vm.graph.epg, vm.graph.index) } } }
     // On return from a film or a series, the results are there at once: the list keeps its place.
     // "Recherche…" while it runs: "Aucun résultat" showed before the results came.
     var searching by remember { mutableStateOf(false) }

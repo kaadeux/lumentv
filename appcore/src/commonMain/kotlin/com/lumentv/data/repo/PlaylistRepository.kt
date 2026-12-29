@@ -18,6 +18,7 @@ import com.lumentv.core.Redact
 import com.lumentv.core.SecretBox
 import com.lumentv.core.userMessage
 import com.lumentv.data.db.AppDatabase
+import com.lumentv.data.db.ChannelEntity
 import com.lumentv.data.db.EpisodeEntity
 import com.lumentv.data.db.PlaylistEntity
 import com.lumentv.data.db.PlaylistType
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 data class RefreshOutcome(val ok: Boolean, val message: String)
@@ -41,7 +43,13 @@ data class RefreshOutcome(val ok: Boolean, val message: String)
 /** Where the loading of a list is: "Chargement des films · 12 000", and how far along it is (0..1; null: not known). */
 data class LoadStep(val label: String, val fraction: Float?)
 
-/** Adds, edits, refreshes and deletes playlists. Refresh parses everything first, then swaps it in one transaction. */
+/**
+ * What a reload changed among the films and series, for the index to follow ([LibraryIndex.follow]): those gone, by id,
+ * and the new ones, whose ids come after [lastMovie] and [lastSeries]. [from] and [to]: the list's date before and after.
+ */
+class ListChanges(val from: Long, val to: Long, val goneMovies: LongArray, val goneSeries: LongArray, val lastMovie: Long, val lastSeries: Long, val added: Int)
+
+/** Adds, edits, refreshes and deletes playlists. Refresh writes the new list beside the old one, then swaps them in one transaction. */
 class PlaylistRepository(
     private val db: AppDatabase,
     private val http: Http,
@@ -100,20 +108,21 @@ class PlaylistRepository(
     suspend fun userAgentFor(p: PlaylistEntity): String? = p.userAgent.ifBlank { defaultUserAgent() }.ifBlank { null }
 
     /** A list loaded again: its index prepared and kept for the next starts (set by AppCore). */
-    var onRefreshed: (suspend (Long) -> Unit)? = null
+    var onRefreshed: (suspend (Long, ListChanges?) -> Unit)? = null
 
     suspend fun refresh(id: Long): RefreshOutcome = withContext(IoDispatcher) {
-        loadNow(id).also { if (it.ok) runCatching { onRefreshed?.invoke(id) } }
+        var changes: ListChanges? = null
+        loadNow(id) { changes = it }.also { if (it.ok) runCatching { onRefreshed?.invoke(id, changes) } }
     }
 
-    private suspend fun loadNow(id: Long): RefreshOutcome {
+    private suspend fun loadNow(id: Long, changed: (ListChanges) -> Unit): RefreshOutcome {
         val lock = synchronized(locksLock) { locks.getOrPut(id) { Mutex() } }
         return lock.withLock {
             val p = db.playlists().get(id) ?: return RefreshOutcome(false, "Playlist introuvable.")
             _busy.value = _busy.value + id
             try {
                 val summary = when (p.type) {
-                    PlaylistType.XTREAM -> refreshXtream(p)
+                    PlaylistType.XTREAM -> refreshXtream(p, changed)
                     else -> refreshM3u(p)
                 }
                 if (p.lastRefresh == 0L) runCatching { onFirstLoad?.invoke(id) }
@@ -130,81 +139,171 @@ class PlaylistRepository(
         }
     }
 
-    private suspend fun refreshM3u(p: PlaylistEntity): String {
-        val source = SecretBox.decrypt(p.sourceEnc)
-        step(p.id, "Téléchargement de la liste", 0.05f)
-        val result = openSource(source, userAgentFor(p)).use { stream ->
-            M3uImport.build(p.id, stream.lineReader(), p.dedupe)
+    /** Set by AutoRefresh: true while a stream plays. The load then leaves the TV time to breathe between batches. */
+    var playing: () -> Boolean = { false }
+
+    /** The rows [page] gives, as [KnownRows]: a page in memory at a time. */
+    private suspend fun <T> known(size: Int, page: suspend (Long) -> List<T>, id: (T) -> Long, put: KnownRows.(T) -> Unit): KnownRows {
+        var rows = page(0)
+        // The count the list was saved with sizes the table; more rows than that (never seen) are read again, larger.
+        val known = KnownRows(maxOf(size, rows.size))
+        val limit = maxOf(size, rows.size) * 2
+        while (rows.isNotEmpty()) {
+            if (known.size + rows.size > limit) return known(limit * 2, page, id, put)
+            rows.forEach { known.put(it) }
+            rows = page(id(rows.last()))
         }
-        step(p.id, "Enregistrement", 0.8f)
-        db.transaction {
-            // Rows are written much faster without their indexes, made again once at the end (316 000 rows of a big
-            // list took 42 s on a TV, one index entry after another). Still one transaction: a failure keeps them.
-            LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
-            db.channels().deleteFor(p.id)
-            db.vod().deleteMovies(p.id)
-            db.vod().deleteSeries(p.id)
-            db.vod().deleteEpisodes(p.id)
-            val saved = saving(p.id, result.channels.size + result.movies.size + result.series.size + result.episodes.size)
-            result.channels.chunked(CHUNK).forEach { db.channels().insertAll(it); saved(it.size) }
-            result.movies.chunked(CHUNK).forEach { db.vod().insertMovies(it); saved(it.size) }
-            result.series.chunked(CHUNK).forEach { db.vod().insertSeries(it); saved(it.size) }
-            result.episodes.chunked(CHUNK).forEach { db.vod().insertEpisodes(it); saved(it.size) }
-            LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
-            db.playlists().update(
-                p.copy(
-                    lastRefresh = nowMillis(), lastError = null,
-                    channelCount = result.channels.size, movieCount = result.movies.size, seriesCount = result.series.size,
-                    autoEpgUrlEnc = result.epgUrl?.let { SecretBox.encrypt(resolveRelative(source, it)) } ?: p.autoEpgUrlEnc,
-                )
-            )
-        }
-        return summary(result.channels.size, result.movies.size, result.series.size) +
-            if (result.duplicatesSkipped > 0) " · ${result.duplicatesSkipped} doublons ignorés" else ""
+        return known
     }
 
-    private suspend fun refreshXtream(p: PlaylistEntity) : String {
+    /**
+     * Reads one table's rows from the provider ([read] gives each to its callback) and compares them with those it had:
+     * the new and changed ones are written aside. The old ones are read while the server prepares its answer.
+     */
+    private suspend fun <T> compare(known: suspend () -> KnownRows, exact: Boolean, uid: (T) -> String, print: (T) -> Long, withNumber: (T, Int) -> T,
+                                    insert: suspend (List<T>) -> Unit, read: ((T) -> Unit) -> Unit): TableChanges = kotlinx.coroutines.coroutineScope {
+        val old = async(IoDispatcher) { known() }
+        val w = BatchWriter(this, playing, insert)
+        val diff by lazy(LazyThreadSafetyMode.NONE) { RowDiff(kotlinx.coroutines.runBlocking { old.await() }, exact, uid, print, withNumber) { w.add(it) } }
+        read { diff.add(it) }
+        val changes = diff.finish()
+        w.finish()
+        changes
+    }
+
+    /** The rows of a load cut short (the app closed meanwhile), or failed. */
+    private suspend fun dropStaged(staged: Long) {
+        db.channels().deleteFor(staged); db.vod().deleteMovies(staged); db.vod().deleteSeries(staged); db.vod().deleteEpisodes(staged)
+    }
+
+    /**
+     * Loads a list beside the one on screen, under its id made negative, then puts it in its place in one transaction:
+     * complete, or not at all.
+     */
+    private suspend fun <R> staged(p: PlaylistEntity, load: suspend (Long) -> R): R {
+        val staged = -p.id
+        dropStaged(staged)
+        var done = false
+        try { return load(staged).also { done = true } }
+        finally { if (!done) withContext(kotlinx.coroutines.NonCancellable) { runCatching { dropStaged(staged) } } }
+    }
+
+    /** Removes the rows gone, moves the staged ones in and saves [p]; [mv] and [se] null: left as they were. */
+    private suspend fun apply(p: PlaylistEntity, staged: Long, ch: TableChanges, mv: TableChanges?, se: TableChanges?) = db.transaction {
+        // Many rows are deleted and moved much faster without their indexes, made again once at the end.
+        val many = listOfNotNull(ch, mv, se).sumOf { it.gone.size + it.added } > 40_000
+        if (many) LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
+        ch.gone.asList().chunked(CHUNK).forEach { db.channels().deleteIds(it) }
+        ch.renumbered.chunked(CHUNK).forEach { db.channels().renumber(it) }
+        db.channels().adopt(staged, p.id)
+        if (mv != null) {
+            mv.gone.asList().chunked(CHUNK).forEach { db.vod().deleteMovieIds(it) }
+            mv.renumbered.chunked(CHUNK).forEach { db.vod().renumberMovies(it) }
+            db.vod().adoptMovies(staged, p.id)
+        }
+        if (se != null) {
+            se.gone.asList().chunked(CHUNK).forEach { db.vod().deleteEpisodesOfIds(p.id, it); db.vod().deleteSeriesIds(it) }
+            se.renumbered.chunked(CHUNK).forEach { db.vod().renumberSeries(it) }
+            db.vod().adoptSeries(staged, p.id)
+        }
+        if (many) LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
+        db.playlists().update(p)
+    }
+
+    /** Puts the staged rows in place of all the old ones, and saves [p]. */
+    private suspend fun swap(p: PlaylistEntity, staged: Long) = db.transaction {
+        // Rows are deleted and moved much faster without their indexes, made again once at the end.
+        LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
+        db.channels().deleteFor(p.id); db.channels().adopt(staged, p.id)
+        db.vod().deleteMovies(p.id); db.vod().adoptMovies(staged, p.id)
+        db.vod().deleteSeries(p.id); db.vod().adoptSeries(staged, p.id)
+        db.vod().deleteEpisodes(p.id); db.vod().adoptEpisodes(staged, p.id)
+        step(p.id, "Enregistrement", 0.95f)
+        LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
+        db.playlists().update(p)
+    }
+
+    private suspend fun refreshM3u(p: PlaylistEntity): String = staged(p) { staged ->
+        val source = SecretBox.decrypt(p.sourceEnc)
+        step(p.id, "Téléchargement de la liste", 0.05f)
+        val counted = counter(p.id, "Téléchargement de la liste", 0.05f, 0.75f)
+        var ch = 0; var mv = 0; var ep = 0
+        val list = openSource(source, userAgentFor(p)).use { stream ->
+            kotlinx.coroutines.coroutineScope {
+                val channels = BatchWriter(this, playing) { db.channels().insertAll(it) }
+                val movies = BatchWriter(this, playing) { db.vod().insertMovies(it) }
+                val episodes = BatchWriter(this, playing) { db.vod().insertEpisodes(it) }
+                val s = M3uImport.read(staged, stream.lineReader(), p.dedupe,
+                    { channels.add(it); counted(++ch + mv + ep) }, { movies.add(it); counted(ch + ++mv + ep) }, { episodes.add(it); counted(ch + mv + ++ep) })
+                channels.finish(); movies.finish(); episodes.finish()
+                s
+            }
+        }
+        step(p.id, "Enregistrement", 0.8f)
+        list.series.chunked(CHUNK).forEach { db.vod().insertSeries(it) }
+        swap(p.copy(
+            lastRefresh = nowMillis(), lastError = null, channelCount = ch, movieCount = mv, seriesCount = list.series.size,
+            autoEpgUrlEnc = list.epgUrl?.let { SecretBox.encrypt(resolveRelative(source, it)) } ?: p.autoEpgUrlEnc,
+        ), staged)
+        summary(ch, mv, list.series.size) + if (list.duplicatesSkipped > 0) " · ${list.duplicatesSkipped} doublons ignorés" else ""
+    }
+
+    private suspend fun refreshXtream(p: PlaylistEntity, changed: (ListChanges) -> Unit): String = staged(p) { staged ->
         val api = xtream(p)
         val times = Timings()
         step(p.id, "Connexion au serveur", 0.02f)
         val account = times("connexion") { api.authenticate() }
+        var lastMovie = 0L
+        var lastSeries = 0L
         val liveCats = times("catégories chaînes") { api.liveCategories() }
-        val live = ArrayList<XLive>(); times("chaînes") { counter(p.id, "Chargement des chaînes", 0.05f, 0.25f).let { c -> api.liveStreams { live += it; c(live.size) } } }
+        val ch = times("chaînes") { counter(p.id, "Chargement des chaînes", 0.05f, 0.25f).let { c ->
+            var n = 0
+            compare<ChannelEntity>({ known(p.channelCount, { db.channels().page(p.id, it, PAGE) }, { it.id }) { put(it.uid, print(it), it.id, it.number) } }, true,
+                { it.uid }, { print(it) }, { r, i -> r.copy(number = i) }, { db.channels().insertAll(it) }) { add -> api.liveStreams { add(XtreamImport.channel(staged, it, ++n, liveCats)); c(n) } }
+        } }
         val vodCats = times("catégories films") { runCatching { api.vodCategories() }.getOrDefault(emptyMap()) }
-        val movies = ArrayList<XMovie>(); times("films") { counter(p.id, "Chargement des films", 0.25f, 0.55f).let { c -> runCatching { api.vodStreams { movies += it; c(movies.size) } } } }
+        // Null: the server failed on them. The films (or series) the list had are kept then, not replaced by none.
+        val mv = times("films") { counter(p.id, "Chargement des films", 0.25f, 0.55f).let { c -> part("films") {
+            var n = 0
+            compare<com.lumentv.data.db.MovieEntity>({ known(p.movieCount, { db.vod().moviePage(p.id, it, PAGE) }, { it.id }) { lastMovie = maxOf(lastMovie, it.id); put(it.uid, print(it), it.id, it.number) } }, false,
+                { it.uid }, { print(it) }, { r, i -> r.copy(number = i) }, { db.vod().insertMovies(it) }) { add -> api.vodStreams { add(XtreamImport.movie(staged, it, ++n, vodCats)); c(n) } }
+        } } }
         val seriesCats = times("catégories séries") { runCatching { api.seriesCategories() }.getOrDefault(emptyMap()) }
-        val series = ArrayList<XSeries>(); times("séries") { counter(p.id, "Chargement des séries", 0.55f, 0.75f).let { c -> runCatching { api.series { series += it; c(series.size) } } } }
-        if (live.isEmpty() && movies.isEmpty() && series.isEmpty()) {
+        val se = times("séries") { counter(p.id, "Chargement des séries", 0.55f, 0.8f).let { c -> part("séries") {
+            var n = 0
+            compare<com.lumentv.data.db.SeriesEntity>({ known(p.seriesCount, { db.vod().seriesPage(p.id, it, PAGE) }, { it.id }) { lastSeries = maxOf(lastSeries, it.id); put(it.uid, print(it), it.id, it.number) } }, false,
+                { it.uid }, { print(it) }, { r, i -> r.copy(number = i) }, { db.vod().insertSeries(it) }) { add -> api.series { add(XtreamImport.oneSeries(staged, it, ++n, seriesCats)); c(n) } }
+        } } }
+        if (ch.count == 0 && (mv?.count ?: 0) == 0 && (se?.count ?: 0) == 0) {
             throw FormatException("Le serveur Xtream n'a renvoyé aucune chaîne, aucun film et aucune série.")
         }
-        val (chRows, mvRows, seRows) = times("préparation") {
-            Triple(XtreamImport.channels(p.id, live, liveCats), XtreamImport.movies(p.id, movies, vodCats), XtreamImport.series(p.id, series, seriesCats))
-        }
         step(p.id, "Enregistrement", 0.8f)
-        times("enregistrement") { db.transaction {
-            // Rows are written much faster without their indexes, made again once at the end (316 000 rows of a big
-            // list took 42 s on a TV, one index entry after another). Still one transaction: a failure keeps them.
-            LIST_INDEXES.forEach { (name, _) -> db.execInTransaction("DROP INDEX IF EXISTS `$name`") }
-            db.channels().deleteFor(p.id)
-            db.vod().deleteMovies(p.id)
-            db.vod().deleteSeries(p.id)
-            db.vod().deleteEpisodes(p.id)
-            val saved = saving(p.id, chRows.size + mvRows.size + seRows.size)
-            chRows.chunked(CHUNK).forEach { db.channels().insertAll(it); saved(it.size) }
-            mvRows.chunked(CHUNK).forEach { db.vod().insertMovies(it); saved(it.size) }
-            seRows.chunked(CHUNK).forEach { db.vod().insertSeries(it); saved(it.size) }
-            LIST_INDEXES.forEach { (_, create) -> db.execInTransaction(create) }
-            db.playlists().update(
-                p.copy(
-                    lastRefresh = nowMillis(), lastError = null,
-                    channelCount = chRows.size, movieCount = mvRows.size, seriesCount = seRows.size,
-                    accountInfo = account.summary().ifBlank { null }, serverTimeZone = account.timeZone,
-                )
-            )
-        } }
-        logWarn(TAG, "chargement ${chRows.size}/${mvRows.size}/${seRows.size} : $times")
-        return summary(chRows.size, mvRows.size, seRows.size)
+        times("enregistrement") {
+            // What was read before a failure is not a list: left out, the old one stays.
+            if (mv == null) db.vod().deleteMovies(staged)
+            if (se == null) db.vod().deleteSeries(staged)
+            val now = nowMillis()
+            apply(p.copy(
+                lastRefresh = now, lastError = null,
+                channelCount = ch.count, movieCount = mv?.count ?: p.movieCount, seriesCount = se?.count ?: p.seriesCount,
+                accountInfo = account.summary().ifBlank { null }, serverTimeZone = account.timeZone,
+            ), staged, ch, mv, se)
+            if (p.lastRefresh > 0) changed(ListChanges(p.lastRefresh, now, mv?.gone ?: LongArray(0), se?.gone ?: LongArray(0), lastMovie, lastSeries,
+                (mv?.added ?: 0) + (se?.added ?: 0)))
+        }
+        fun TableChanges?.told() = this?.let { "$count (+$added −${gone.size}, ${renumbered.size} déplacés)" }
+        logWarn(TAG, "chargement ${ch.told()}/${mv.told()}/${se.told()} : $times")
+        summary(ch.count, mv?.count ?: p.movieCount, se?.count ?: p.seriesCount)
     }
+
+    private fun print(c: ChannelEntity) = fingerprint(c.name, c.groupName, c.logo, c.streamId, c.epgId, c.catchupDays)
+    private fun print(m: com.lumentv.data.db.MovieEntity) = fingerprint(m.name, m.category, m.poster, m.streamId, m.ext, m.rating, m.year, m.addedAt)
+    private fun print(s: com.lumentv.data.db.SeriesEntity) = fingerprint(s.name, s.category, s.cover, s.plot, s.rating, s.year, s.tmdb, s.updatedAt, s.backdrop)
+
+    /** The films or the series of a list: null when the server fails on them (some have no series at all). */
+    private suspend fun part(what: String, read: suspend () -> TableChanges): TableChanges? = try { read() }
+        catch (t: kotlinx.coroutines.CancellationException) { throw t }
+        catch (t: Exception) { logWarn(TAG, "$what : ${Redact.text(t.toString())}"); null }
 
     /** Xtream episodes are fetched when a series is opened, then cached in the episodes table. */
     suspend fun loadXtreamEpisodes(p: PlaylistEntity, seriesUid: String, seriesId: Long): List<EpisodeEntity> = withContext(IoDispatcher) {
@@ -235,12 +334,6 @@ class PlaylistRepository(
         return raw.ungzipped()
     }
 
-    /** The bar from 80 % to 100 % while the rows are written. */
-    private fun saving(id: Long, total: Int): (Int) -> Unit {
-        var done = 0
-        return { n -> done += n; step(id, "Enregistrement", 0.8f + 0.2f * done / maxOf(total, 1)) }
-    }
-
     private fun thousands(n: Int): String = n.toString().reversed().chunked(3).joinToString(" ").reversed()
 
     private fun summary(ch: Int, mv: Int, se: Int) =
@@ -261,6 +354,7 @@ class PlaylistRepository(
     companion object {
         private const val TAG = "Playlists"
         private const val CHUNK = 500
+        private const val PAGE = 2000
 
         /** "guide.xml" next to "http://h/lists/tv.m3u" -> "http://h/lists/guide.xml"; same for local files. */
         fun resolveRelative(base: String, ref: String): String {

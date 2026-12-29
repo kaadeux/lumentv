@@ -13,15 +13,16 @@ import androidx.room.RoomDatabaseConstructor
         TransferEntity::class, ReminderEntity::class, RatingEntity::class, TmdbLinkEntity::class, TitleEntity::class,
         SeriesSeenEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
     // v2 only adds tables: Room migrates by itself and keeps playlists, favourites and history.
     // v3 adds an index on programme start times (sports panel). Both migrations keep every row.
     // v4 adds the series' TMDB id (a nullable column), v5 the date a series last changed (0 until the next refresh),
     // v6 its backdrop picture, v7 the personal ratings and the TMDB links (two new tables), v8 the prepared titles (a
     // new table, filled at the next start), v9 drops the index on programme titles (nothing else changes), v10 adds the
-    // last episode of each series when the viewer watched it (a new table, "Nouveaux épisodes de vos séries").
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7), AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9), AutoMigration(from = 9, to = 10)],
+    // last episode of each series when the viewer watched it (a new table, "Nouveaux épisodes de vos séries"), v11
+    // changes only indexes: those the home needs, without those no query used.
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7), AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9), AutoMigration(from = 9, to = 10), AutoMigration(from = 10, to = 11)],
 )
 // Shared by the TV / phone (Android's SQLite, file "lumen.db" as before) and the iPhone (bundled SQLite): see
 // createAppDatabase in androidMain and iosMain.
@@ -54,17 +55,16 @@ expect suspend fun <R> AppDatabase.transaction(block: suspend () -> R): R
  */
 expect fun AppDatabase.execInTransaction(sql: String)
 
-/** The indexes of the list's tables, as Room creates them (schemas/…/9.json): dropped while a list is written. */
+/** The indexes of the list's tables, as Room creates them (schemas/…/11.json): dropped while a list is written. */
 val LIST_INDEXES = listOf(
-    "index_channels_playlistId_groupName" to "CREATE INDEX IF NOT EXISTS `index_channels_playlistId_groupName` ON `channels` (`playlistId`, `groupName`)",
+    "index_channels_playlistId_groupName_number" to "CREATE INDEX IF NOT EXISTS `index_channels_playlistId_groupName_number` ON `channels` (`playlistId`, `groupName`, `number`)",
     "index_channels_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_channels_playlistId_uid` ON `channels` (`playlistId`, `uid`)",
-    "index_channels_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_channels_nameNorm` ON `channels` (`nameNorm`)",
-    "index_movies_playlistId_category" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_category` ON `movies` (`playlistId`, `category`)",
+    "index_movies_playlistId_category_number" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_category_number` ON `movies` (`playlistId`, `category`, `number`)",
+    "index_movies_playlistId_addedAt_number" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_addedAt_number` ON `movies` (`playlistId`, `addedAt`, `number`)",
     "index_movies_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_movies_playlistId_uid` ON `movies` (`playlistId`, `uid`)",
-    "index_movies_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_movies_nameNorm` ON `movies` (`nameNorm`)",
-    "index_series_playlistId_category" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_category` ON `series` (`playlistId`, `category`)",
+    "index_series_playlistId_category_number" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_category_number` ON `series` (`playlistId`, `category`, `number`)",
+    "index_series_playlistId_updatedAt_number" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_updatedAt_number` ON `series` (`playlistId`, `updatedAt`, `number`)",
     "index_series_playlistId_uid" to "CREATE INDEX IF NOT EXISTS `index_series_playlistId_uid` ON `series` (`playlistId`, `uid`)",
-    "index_series_nameNorm" to "CREATE INDEX IF NOT EXISTS `index_series_nameNorm` ON `series` (`nameNorm`)",
 )
 
 /** The indexes of the programmes: dropped while an old guide is deleted. */
